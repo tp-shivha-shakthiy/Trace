@@ -34,7 +34,9 @@ from app.database import build_engine, build_session_factory
 from app.errors import register_exception_handlers
 from app.github import GitHubClient
 from app.schema import ensure_database_schema
+from app.services.demo import seed_demo_profile
 from app.services.domains import DomainInference
+from app.services.ingestion import IngestionService
 from app.services.jobs import IngestionJobWorker
 
 logger = logging.getLogger("trace.startup")
@@ -63,6 +65,19 @@ async def _bootstrap_schema(
         else:
             logger.info("database schema ready (attempt %d)", attempt)
             return
+
+
+async def _prepare_database(
+    engine: AsyncEngine,
+    session_factory: async_sessionmaker,
+    ingestion: IngestionService,
+) -> None:
+    """Apply the schema, then add the demo profile shown to new visitors."""
+    await _bootstrap_schema(engine)
+    try:
+        await seed_demo_profile(ingestion, session_factory)
+    except Exception:  # noqa: BLE001 - the demo is optional
+        logger.exception("could not create the demo profile")
 
 
 def create_app(
@@ -103,7 +118,12 @@ def create_app(
             # stays up, /health reports "degraded" (503) with a clear reason,
             # and the schema is applied as soon as the database is reachable.
             schema_task = asyncio.create_task(
-                _bootstrap_schema(engine), name="schema-bootstrap"
+                _prepare_database(
+                    engine,
+                    session_factory,
+                    IngestionService(github, session_factory, domain_inference),
+                ),
+                name="prepare-database",
             )
         await worker.start()
         try:

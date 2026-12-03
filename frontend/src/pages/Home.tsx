@@ -47,7 +47,14 @@ export default function Home({ meUsername }: { meUsername?: string }) {
           <button type="submit">Trace</button>
         </form>
         <p className="muted">
-          New username? Enter it above — TRACE will sync it from GitHub.
+          {meUsername ? (
+            "New username? Enter it above — TRACE will sync it from GitHub."
+          ) : (
+            <>
+              <a href="/auth/github">Connect GitHub</a> to build profiles from
+              real activity, or open the demo below to see an example.
+            </>
+          )}
         </p>
       </section>
 
@@ -57,7 +64,9 @@ export default function Home({ meUsername }: { meUsername?: string }) {
           <p className="muted">Loading…</p>
         ) : developers.length === 0 ? (
           <p className="muted">
-            No developers synced yet. Search for one above.
+            {meUsername
+              ? "No developers synced yet. Search for one above."
+              : "Connect GitHub to see the developers you have synced."}
           </p>
         ) : (
           <ul className="dev-list">
@@ -86,7 +95,12 @@ export default function Home({ meUsername }: { meUsername?: string }) {
                     </span>
                   )}
                   <span className="dev-name">
-                    {dev.name || dev.username}
+                    <span>
+                      {dev.name || dev.username}
+                      {dev.is_demo && (
+                        <span className="pill demo-pill">demo</span>
+                      )}
+                    </span>
                     <small>@{dev.username}</small>
                   </span>
                   <span className="dev-stats">

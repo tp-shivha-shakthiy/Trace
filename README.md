@@ -35,6 +35,11 @@ work). See [Limitations & future work](#current-limitations--future-work).
 6. A developer profile endpoint answers queries like *"what does TRACE know
    about this developer?"* by reading the persisted data.
 
+Profiles are private to the signed-in user who synced them. Visitors who have
+not connected GitHub see one built-in **demo profile** (`demo.developer`). It is
+fictional and labelled as a demo, but its sample data goes through the same
+ingestion and inference code as a real account (`app/services/demo.py`).
+
 ## Architecture
 
 The backend follows a layered, dependency-consistent structure:

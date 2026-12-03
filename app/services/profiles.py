@@ -294,6 +294,7 @@ async def _assemble_profile(
         "following": developer.following,
         "is_owner": is_owner,
         "is_fetched": is_fetched,
+        "is_demo": developer.is_demo,
         "intelligence": intelligence.to_dict(),
         "summary": {
             "total_repositories": len(repo_by_id),
@@ -388,7 +389,14 @@ async def list_developers(
     session: AsyncSession, viewer: Developer | None = None
 ) -> list[dict]:
     """Return explicit demos and profiles fetched by the current viewer."""
-    developers = list((await session.scalars(select(Developer))).all())
+    developers = list(
+        (
+            await session.scalars(
+                # The viewer's own fetched profiles come before demos.
+                select(Developer).order_by(Developer.is_demo, Developer.username)
+            )
+        ).all()
+    )
     result: list[dict] = []
     for developer in developers:
         if not developer.is_demo and viewer is None:
@@ -434,6 +442,7 @@ async def list_developers(
                 "public_repos": developer.public_repos,
                 "total_events": total_events,
                 "last_synced_at": last_sync,
+                "is_demo": developer.is_demo,
             }
         )
     return result

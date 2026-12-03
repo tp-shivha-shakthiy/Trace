@@ -161,6 +161,12 @@ class IngestionService:
         owner_id: int | None = None,
     ) -> IngestionResult:
         bundle = await self._activity.fetch_developer(username, token=token)
+        return await self.persist(bundle, owner_id=owner_id)
+
+    async def persist(
+        self, bundle: DeveloperBundle, *, owner_id: int | None = None
+    ) -> IngestionResult:
+        """Store an already fetched bundle in a single transaction."""
         async with self._session_factory() as session:
             async with session.begin():
                 developer_id = await self._upsert_developer(session, bundle)

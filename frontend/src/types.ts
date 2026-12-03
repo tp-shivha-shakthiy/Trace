@@ -93,6 +93,7 @@ export interface DeveloperProfile {
   following: number;
   is_owner: boolean;
   is_fetched: boolean;
+  is_demo: boolean;
   summary: DeveloperSummary;
   repositories: RepositorySummary[];
   recent_activity: RecentActivity[];
@@ -114,6 +115,7 @@ export interface DeveloperListItem {
   public_repos: number;
   total_events: number;
   last_synced_at: string | null;
+  is_demo: boolean;
 }
 
 export interface SyncCreated {

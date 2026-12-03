@@ -213,6 +213,13 @@ export default function Developer({ self = false }: { self?: boolean }) {
 
       {profile && (
         <>
+          {profile.is_demo && (
+            <p className="demo-banner">
+              <b>Demo profile.</b> This developer is fictional and the data is
+              sample data, analysed by TRACE like any real account.{" "}
+              <a href="/auth/github">Connect GitHub</a> to build your own.
+            </p>
+          )}
           <section className="profile-head">
             {profile.avatar_url ? (
               <img src={profile.avatar_url} alt="" className="avatar avatar-lg" />
@@ -230,6 +237,7 @@ export default function Developer({ self = false }: { self?: boolean }) {
               {profile.is_owner && (
                 <span className="pill owner-pill">your profile</span>
               )}
+              {profile.is_demo && <span className="pill demo-pill">demo</span>}
               {profile.bio && <p className="bio">{profile.bio}</p>}
               <p className="meta">
                 {[profile.company, profile.location]
@@ -248,7 +256,7 @@ export default function Developer({ self = false }: { self?: boolean }) {
                 <b>{profile.following}</b> following
               </span>
             </div>
-            <SyncButton state={sync} onSync={runSync} />
+            {!profile.is_demo && <SyncButton state={sync} onSync={runSync} />}
             {profile.is_fetched && (
               <button type="button" onClick={removeFetchedProfile} disabled={deleting}>
                 {deleting ? "Deleting…" : "Delete fetched data"}

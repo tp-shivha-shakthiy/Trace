@@ -539,3 +539,23 @@ body {
 .event-target {
   flex: 1;
 }
+
+.demo-pill {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.55rem;
+  font-size: 0.75rem;
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+.demo-banner {
+  border: 1px solid var(--yellow);
+  border-radius: var(--radius);
+  padding: 0.75rem 1rem;
+  margin: 0 0 1.25rem;
+}
+
+.demo-banner a,
+.hero .muted a {
+  color: var(--accent);
+}

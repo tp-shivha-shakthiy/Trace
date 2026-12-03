@@ -130,6 +130,8 @@ class DeveloperProfileResponse(BaseModel):
     # which is the only response that may include private data.
     is_owner: bool = False
     is_fetched: bool = False
+    # True for the built-in sample profile, which is visible without signing in.
+    is_demo: bool = False
     summary: DeveloperSummaryResponse
     repositories: list[RepositorySummaryResponse]
     recent_activity: list[RecentActivityResponse]
@@ -151,3 +153,4 @@ class DeveloperListItemResponse(BaseModel):
     public_repos: int
     total_events: int
     last_synced_at: datetime | None
+    is_demo: bool = False

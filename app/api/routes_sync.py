@@ -16,6 +16,7 @@ from app.schemas import (
     SyncJobResponse,
     SyncRequest,
 )
+from app.services.demo import DEMO_USERNAME
 from app.services.jobs import IngestionJobWorker
 
 router = APIRouter(tags=["sync"])
@@ -41,6 +42,11 @@ async def create_sync(
     public data, so one user's OAuth token is never used to build another
     user's view.
     """
+    if body.username.lower() == DEMO_USERNAME:
+        raise HTTPException(
+            status_code=409,
+            detail="The demo profile uses sample data and cannot be synced",
+        )
     target = await db.scalar(
         select(Developer).where(Developer.username == body.username)
     )
