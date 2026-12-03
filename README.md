@@ -272,17 +272,17 @@ This starts PostgreSQL and the FastAPI backend. The API is on
 ## Deploying on Render
 
 `render.yaml` at the repo root is a Render Blueprint (infrastructure as code)
-that provisions the PostgreSQL database and the backend web service. To deploy
-on Render's free tier:
+for the web service. The database is hosted separately, because Render's free
+PostgreSQL expires 30 days after creation and is then deleted. To deploy:
 
 1. Create/browse to your [Render dashboard](https://dashboard.render.com).
 2. **New + → New Blueprint**, connect your GitHub account if prompted.
-3. Pick the **Trace** repository. Render creates the `trace-db` PostgreSQL
-   database and the `trace` web service, injecting the database connection
-   string into `DATABASE_URL` automatically.
+3. Pick the **Trace** repository. When prompted for `DATABASE_URL`, paste the
+   direct (non-pooled) connection string of a PostgreSQL database that does not
+   expire. Tables are created automatically on startup.
 4. Click **Apply**. After the first build completes (a few minutes), the app
-   is live at `https://trace.onrender.com`; `GET /health` confirms the database
-   connection.
+   is live at the service URL shown by Render. `GET /livez` confirms the process
+   is up; `GET /health` confirms the database connection (503 if unavailable).
 5. Optional: add a GitHub Personal Access Token as the `GITHUB_TOKEN`
    environment variable in the Render dashboard to raise the GitHub API rate
    limit above the anonymous 60 requests/hour.

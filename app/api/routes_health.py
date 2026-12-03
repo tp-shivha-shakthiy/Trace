@@ -12,6 +12,17 @@ from app.schemas import HealthResponse
 router = APIRouter(tags=["operations"])
 
 
+@router.get("/livez")
+async def livez() -> dict[str, str]:
+    """Liveness probe: the process is up. Deliberately ignores the database.
+
+    Hosting platforms restart instances and cancel deploys when this fails,
+    neither of which helps during a database outage. Use ``/health`` for
+    database readiness.
+    """
+    return {"status": "ok"}
+
+
 @router.get("/health", response_model=HealthResponse)
 async def health(
     db: AsyncSession = Depends(get_db),

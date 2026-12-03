@@ -10,6 +10,7 @@ The lifespan starts/stops the background ingestion worker so that
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -35,6 +36,33 @@ from app.github import GitHubClient
 from app.schema import ensure_database_schema
 from app.services.domains import DomainInference
 from app.services.jobs import IngestionJobWorker
+
+logger = logging.getLogger("trace.startup")
+
+SCHEMA_RETRY_SECONDS = 15.0
+
+
+async def _bootstrap_schema(
+    engine: AsyncEngine, retry_seconds: float = SCHEMA_RETRY_SECONDS
+) -> None:
+    """Apply the schema, retrying until the database becomes reachable."""
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            await ensure_database_schema(engine)
+        except Exception as exc:  # noqa: BLE001 - any connect/DDL failure
+            logger.error(
+                "database schema bootstrap failed (attempt %d), retrying in "
+                "%.0fs - check DATABASE_URL: %s",
+                attempt,
+                retry_seconds,
+                exc,
+            )
+            await asyncio.sleep(retry_seconds)
+        else:
+            logger.info("database schema ready (attempt %d)", attempt)
+            return
 
 
 def create_app(
@@ -69,12 +97,21 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        schema_task: asyncio.Task | None = None
         if owns_engine and engine is not None:
-            await ensure_database_schema(engine)
+            # Never let an unreachable database crash startup: the process
+            # stays up, /health reports "degraded" (503) with a clear reason,
+            # and the schema is applied as soon as the database is reachable.
+            schema_task = asyncio.create_task(
+                _bootstrap_schema(engine), name="schema-bootstrap"
+            )
         await worker.start()
         try:
             yield
         finally:
+            if schema_task is not None:
+                schema_task.cancel()
+                await asyncio.gather(schema_task, return_exceptions=True)
             await worker.stop()
             await _app.state.oauth_client.aclose()
             if owns_engine:

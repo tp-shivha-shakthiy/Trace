@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 
+DB_CONNECT_TIMEOUT_SECONDS = 5
+
 
 class Base(DeclarativeBase):
     """Declarative base shared by all ORM models."""
@@ -15,7 +17,13 @@ class Base(DeclarativeBase):
 
 def build_engine(database_url: str) -> AsyncEngine:
     """Create an async SQLAlchemy engine from a ``postgresql+psycopg://`` URL."""
-    return create_async_engine(database_url, pool_pre_ping=True)
+    # A bounded connect timeout makes an unreachable database fail fast
+    # (e.g. /health returns 503 promptly) instead of hanging requests.
+    return create_async_engine(
+        database_url,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS},
+    )
 
 
 def build_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

@@ -2,8 +2,9 @@
 #
 # Deploy by connecting this GitHub repo's ``main`` branch inside Render:
 #   Dashboard -> New + -> New Blueprint -> pick the repo -> Apply.
-# Render provisions the PostgreSQL database first and injects its connection
-# string into DATABASE_URL for the web service.
+# The database is NOT provisioned here: Render's free PostgreSQL expires after
+# 30 days and is then deleted. Create one with a provider that does not expire
+# it and set DATABASE_URL in the Render dashboard.
 #
 # Python version is pinned via the ``.python-version`` file (Render reads it
 # for both build and run; see https://render.com/docs/python-version).
@@ -17,12 +18,11 @@ services:
     autoDeployTrigger: commit
     buildCommand: pip install -r requirements.txt && npm --prefix frontend ci && npm --prefix frontend run build
     startCommand: python serve.py
-    healthCheckPath: /health
+    # Liveness only: a database outage must not block deploys or cause restarts.
+    healthCheckPath: /livez
     envVars:
       - key: DATABASE_URL
-        fromDatabase:
-          name: trace-db
-          property: connectionString
+        sync: false
       - key: GITHUB_API_URL
         value: https://api.github.com
       # Set a Personal Access Token in the Render dashboard for a higher
@@ -37,9 +37,3 @@ services:
         sync: false
       - key: GITHUB_OAUTH_TOKEN_URL
         value: https://github.com/login/oauth/access_token
-
-databases:
-  - name: trace-db
-    plan: free
-    databaseName: trace
-    user: trace
