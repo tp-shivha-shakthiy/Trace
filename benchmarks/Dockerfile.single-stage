@@ -1,0 +1,28 @@
+# Comparison image only: the same app and base as ../Dockerfile, built in one
+# stage, so Node and node_modules stay in the final image.
+# docker build -f benchmarks/Dockerfile.single-stage -t trace:single-stage .
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && curl -fsSL https://nodejs.org/dist/v22.20.0/node-v22.20.0-linux-x64.tar.xz \
+       | tar -xJ -C /usr/local --strip-components=1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY frontend ./frontend
+RUN npm ci --prefix frontend && npm run build --prefix frontend
+
+COPY app ./app
+COPY serve.py .
+
+EXPOSE 8000
+
+CMD ["python", "serve.py"]

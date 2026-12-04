@@ -1,0 +1,29 @@
+# Isolated stack for load tests: its own project, port and throwaway database,
+# so it never touches the development data.
+name: trace-bench
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: trace
+      POSTGRES_PASSWORD: trace
+      POSTGRES_DB: trace
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trace -d trace"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  backend:
+    build: ..
+    image: trace:multi-stage
+    environment:
+      DATABASE_URL: postgresql+psycopg://trace:trace@postgres:5432/trace
+    ports:
+      - "127.0.0.1:18000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
