@@ -1,8 +1,9 @@
 """Tests for revision 0002 (reconcile initializer drift).
 
-Production-shaped databases are built by running the real initializer,
-``app.schema.ensure_database_schema``, on a disposable database - the same
-code that produced the production schema - and then adopted the way
+Production-shaped databases are built by running the legacy initializer
+(``tests/legacy_schema.py``, a frozen copy of the former ``app/schema.py``) on
+a disposable database - the same code that produced the production schema -
+and then adopted the way
 production will be: ``alembic stamp 0001`` followed by ``alembic upgrade
 head``. ``test_legacy_shape_matches_production_findings`` pins that shape to
 the verified production differences.
@@ -21,11 +22,11 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.util import CommandError
-from app.schema import ensure_database_schema
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
+from tests.legacy_schema import build_legacy_schema
 from tests.test_migrations import FOREIGN_KEYS, INDEXES, UNIQUE_CONSTRAINTS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -152,14 +153,14 @@ def _seed(engine) -> None:
 async def _run_initializer(url: str) -> None:
     engine = create_async_engine(url, poolclass=NullPool)
     try:
-        await ensure_database_schema(engine)
+        await build_legacy_schema(engine)
     finally:
         await engine.dispose()
 
 
 @pytest.fixture
 def legacy(disposable_database_url, point_settings_at):
-    """A seeded database built by app/schema.py, exactly like production."""
+    """A seeded database built by the legacy initializer, like production."""
     point_settings_at(disposable_database_url)
     asyncio.run(_run_initializer(disposable_database_url))
     engine = create_engine(disposable_database_url, poolclass=NullPool)

@@ -47,7 +47,7 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Lint (ruff)
-        run: ruff check app tests migrations trace_schema.py serve.py
+        run: ruff check app tests migrations benchmarks serve.py
 
       # Run via "python -m pytest" so the repo root is on sys.path: the "app"
       # package is a top-level source directory (not pip-installed), and the

@@ -15,7 +15,7 @@ import httpx
 import pytest
 from app import _loop
 from app.config import Settings
-from app.database import build_session_factory
+from app.database import Base, build_session_factory
 from app.github import GitHubClient
 from app.models import (
     AuthSession,
@@ -25,7 +25,6 @@ from app.models import (
     Repository,
     SyncJob,
 )
-from app.schema import ensure_database_schema
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -161,7 +160,11 @@ def test_settings() -> Settings:
 async def test_engine():
     # NullPool so connections are never shared across pytest event loops.
     engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
-    await ensure_database_schema(engine)
+    # The ORM schema, which tests/test_migrations.py verifies is identical to
+    # the Alembic head. Migrations themselves are exercised only against
+    # disposable databases, never this one.
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     yield engine
     await engine.dispose()
 

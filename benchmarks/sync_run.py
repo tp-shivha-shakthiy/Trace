@@ -3,7 +3,8 @@
 python -m benchmarks.sync_run USERNAME [--runs 3]
 
 Syncs run without a token (public data only, 60 requests/hour) into the
-database in BENCH_DATABASE_URL. Use a throwaway database.
+database in BENCH_DATABASE_URL. Use a throwaway database: it is first brought
+to the current schema with ``alembic upgrade head``.
 """
 
 from __future__ import annotations
@@ -12,14 +13,16 @@ import argparse
 import asyncio
 import os
 import time
+from pathlib import Path
 
 import httpx
+from alembic import command
+from alembic.config import Config
 from app import _loop
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.database import build_engine, build_session_factory
 from app.github import GitHubClient
 from app.models import GithubEvent, Repository
-from app.schema import ensure_database_schema
 from app.services.ingestion import IngestionService
 from sqlalchemy import func, select
 
@@ -37,7 +40,6 @@ async def main(username: str, runs: int) -> None:
         calls += 1
 
     engine = build_engine(settings.database_url)
-    await ensure_database_schema(engine)
     sessions = build_session_factory(engine)
     async with httpx.AsyncClient(
         base_url=settings.github_api_url,
@@ -74,4 +76,10 @@ if __name__ == "__main__":
     parser.add_argument("--runs", type=int, default=3)
     args = parser.parse_args()
     _loop.configure_asyncio_policy()
+    # migrations/env.py reads DATABASE_URL through TRACE settings.
+    os.environ["DATABASE_URL"] = os.environ["BENCH_DATABASE_URL"]
+    get_settings.cache_clear()
+    command.upgrade(
+        Config(str(Path(__file__).resolve().parent.parent / "alembic.ini")), "head"
+    )
     asyncio.run(main(args.username, args.runs))

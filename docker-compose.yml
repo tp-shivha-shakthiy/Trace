@@ -15,6 +15,23 @@ services:
       timeout: 5s
       retries: 5
 
+  # Applies Alembic migrations to the compose database, then exits. Run it
+  # explicitly; `docker compose up` does not start it:
+  #   docker compose run --rm migrate
+  # Any Alembic command works the same way, e.g.
+  #   docker compose run --rm migrate python -m alembic current
+  migrate:
+    build: .
+    profiles: ["tools"]
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://trace:trace@postgres:5432/trace
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The API never creates or changes tables. Until `migrate` has run, it stays
+  # up and /health reports schema_status "missing" or "outdated" (503).
   backend:
     build: .
     environment:

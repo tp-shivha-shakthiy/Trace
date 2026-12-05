@@ -1,17 +1,21 @@
-"""Database schema bootstrap and idempotent additive upgrades.
+"""FROZEN, TEST-ONLY copy of TRACE's legacy schema initializer.
 
-v0.3 deliberately avoids Alembic in favour of ``Base.metadata.create_all``
-plus a small list of idempotent ``ALTER TABLE ... ADD COLUMN IF NOT EXISTS``
-statements. This keeps new tables/columns applying safely to *already
-created* clusters (e.g. a running deployment) without migrations.
+Until Alembic took ownership of the schema, ``app/schema.py`` ran this at
+every application startup: ``Base.metadata.create_all`` plus manual DDL. It
+is what produced the existing development and production databases, including
+the drift that migration ``0002`` reconciles (``uq_github_event_identity`` as
+a standalone unique index, duplicate ``fk_*_owner_id`` foreign keys).
+
+Kept only so ``tests/test_reconciliation.py`` can build databases with exactly
+that shape. Do not import it from application code and do not "fix" it: its
+value is that it reproduces the historical behaviour unchanged.
 """
 
 from __future__ import annotations
 
+from app.models import Base
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
-
-from app.models import Base
 
 # ``(table, column_name, column_ddl)`` applied idempotently to existing tables.
 _ADDITIVE_COLUMNS: tuple[tuple[str, str, str], ...] = (
@@ -26,8 +30,8 @@ _ADDITIVE_COLUMNS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-async def ensure_database_schema(engine: AsyncEngine) -> None:
-    """Create tables (if missing) and apply recorded additive column changes."""
+async def build_legacy_schema(engine: AsyncEngine) -> None:
+    """Build the pre-Alembic schema shape exactly as the old startup path did."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         for table, column, ddl in _ADDITIVE_COLUMNS:

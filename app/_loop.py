@@ -2,8 +2,8 @@
 
 Async PostgreSQL drivers (psycopg async, asyncpg) do not support Windows'
 default ProactorEventLoop. On Windows we therefore force the
-SelectorEventLoop policy so that ``app.main``, ``trace_schema``, uvicorn and
-pytest all create compatible loops.
+SelectorEventLoop policy so that ``app.main``, ``migrations/env.py``, uvicorn
+and pytest all create compatible loops.
 """
 
 from __future__ import annotations

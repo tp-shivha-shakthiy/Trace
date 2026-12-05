@@ -16,7 +16,17 @@ services:
     plan: free
     region: oregon
     autoDeployTrigger: commit
-    buildCommand: pip install -r requirements.txt && npm --prefix frontend ci && npm --prefix frontend run build
+    # Alembic owns the schema. Migrations are the last build step, so they run
+    # once per deploy, before the new instance starts; if they fail, the deploy
+    # fails and the previous version keeps serving. (Render's preDeployCommand
+    # would be the natural place, but it requires a paid plan; on a paid plan,
+    # move `python -m alembic upgrade head` there.) The application itself only
+    # verifies the revision, read-only, at startup.
+    #
+    # An existing database created before Alembic must be adopted ONCE, by
+    # hand, before the first deploy that contains this step: see README,
+    # "Adopting an existing database".
+    buildCommand: pip install -r requirements.txt && npm --prefix frontend ci && npm --prefix frontend run build && python -m alembic upgrade head
     startCommand: python serve.py
     # Liveness only: a database outage must not block deploys or cause restarts.
     healthCheckPath: /livez

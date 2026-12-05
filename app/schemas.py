@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field
 class HealthResponse(BaseModel):
     status: str
     database: str
+    # Alembic revision check: current, pending, unchecked, missing, outdated
+    # or unrecognized (see app/schema_version.py).
+    schema_status: str
     version: str
 
 

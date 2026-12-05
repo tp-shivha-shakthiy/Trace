@@ -6,7 +6,8 @@
     "predev": "docker compose up -d postgres",
     "dev": "concurrently -n api,web -c blue,green \"python serve.py\" \"npm --prefix frontend run dev\"",
     "build": "npm --prefix frontend run build",
-    "start": "python serve.py"
+    "start": "python serve.py",
+    "migrate": "python -m alembic upgrade head"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

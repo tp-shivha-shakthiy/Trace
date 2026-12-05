@@ -18,6 +18,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY serve.py .
+# Alembic owns the schema. Run migrations as a separate step with this image:
+#   python -m alembic upgrade head
+COPY alembic.ini .
+COPY migrations ./migrations
 
 # Copy the built SPA so the FastAPI app serves it at "/".
 COPY --from=frontend-builder /frontend/dist ./frontend/dist

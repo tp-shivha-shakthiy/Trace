@@ -20,6 +20,8 @@ async def test_health_ok(app):
     body = response.json()
     assert body["status"] == "ok"
     assert body["database"] == "ok"
+    # Test apps receive a session factory and do not run the startup check.
+    assert body["schema_status"] == "unchecked"
 
 
 async def test_health_database_unavailable(app):

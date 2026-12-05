@@ -189,17 +189,18 @@ trace/
     main.py         app factory + uvicorn entry point
     models.py       SQLAlchemy ORM models
     normalizers.py  GitHub → unified event normalization
-    schema.py       schema bootstrap (create_all + additive column upgrades)
+    schema_version.py  read-only check of the database's Alembic revision
     schemas.py      Pydantic request/response models
+  migrations/       Alembic environment and revisions (owns the schema)
   frontend/         React 19 + Vite + TypeScript SPA
   docs/             architecture and design documents
   tests/            automated test suite (runs against real PostgreSQL)
   .github/workflows/ci.yml   CI: frontend build, ruff, pytest
   Dockerfile                 multi-stage build (frontend + Python runtime)
-  docker-compose.yml         local PostgreSQL + backend
+  alembic.ini                Alembic configuration (URL comes from settings)
+  docker-compose.yml         local PostgreSQL + backend (+ `migrate` tool)
   render.yaml                Render Blueprint (infrastructure as code)
   serve.py                   launcher (applies event-loop policy, honors $PORT)
-  trace_schema.py            `python -m trace_schema` table creation helper
   requirements.txt / requirements-dev.txt
 ```
 
@@ -239,11 +240,25 @@ run concurrently. The developer sync scripts require PostgreSQL to be reachable.
 ### With Docker (recommended)
 
 ```bash
-docker compose up --build
+docker compose up -d --build postgres   # start the database
+docker compose run --rm migrate         # apply migrations (alembic upgrade head)
+docker compose up --build               # start the backend
 ```
 
-This starts PostgreSQL and the FastAPI backend. The API is on
-`http://localhost:8000`, docs at `http://localhost:8000/docs`.
+The API is on `http://localhost:8000`, docs at `http://localhost:8000/docs`.
+The backend never creates tables: if migrations have not been applied,
+`/health` returns 503 with `"schema_status": "missing"` (or `"outdated"`) and
+the startup log says so. It re-checks every 15 seconds, so running `migrate`
+afterwards is enough; no restart is needed. Run `migrate` again after pulling
+new revisions. Other Alembic commands work the same way:
+
+```bash
+docker compose run --rm migrate python -m alembic current
+docker compose run --rm migrate python -m alembic check
+```
+
+A compose database created before Alembic (the `pgdata` volume) must be
+adopted once first; see [Adopting an existing database](#adopting-an-existing-database).
 
 ### Without Docker (local)
 
@@ -258,21 +273,61 @@ This starts PostgreSQL and the FastAPI backend. The API is on
    pip install -r requirements.txt
    ```
 3. Copy `.env.example` to `.env` and set `DATABASE_URL`.
-4. Apply the schema and start the server:
+4. Apply migrations and start the server:
    ```bash
-   python -m trace_schema        # creates tables (see below)
-   python serve.py               # starts uvicorn on 0.0.0.0:8000
+   python -m alembic upgrade head   # or: npm run migrate
+   python serve.py                  # starts uvicorn on 0.0.0.0:8000
    ```
    Alternatively `uvicorn app.main:app --port 8000` works directly on Linux.
    On Windows use `python serve.py`: uvicorn creates its event loop *before*
    importing the app, so the launcher applies the `SelectorEventLoop` policy
    first, which the async PostgreSQL drivers require.
 
-> **Table creation:** tables are created automatically at application startup
-> (`Base.metadata.create_all`). A small `trace_schema` helper
-> (`python -m trace_schema`) is also provided to create them explicitly against
-> `DATABASE_URL`. This is intentionally simpler than Alembic migrations for
-> this milestone.
+## Database migrations
+
+[Alembic](https://alembic.sqlalchemy.org/) is the only thing that creates or
+changes the TRACE schema. The application never runs DDL. At startup it reads
+the database's Alembic revision (read-only) and compares it with the newest
+revision in `migrations/versions/`:
+
+| `schema_status` | Meaning | `/health` |
+|---|---|---|
+| `current` | database is at the code's head revision | 200 |
+| `pending` | not checked yet (e.g. database unreachable) | 200 if the database answers, else 503 |
+| `missing` | no Alembic revision recorded | 503 |
+| `outdated` | an older, known revision | 503 |
+| `unrecognized` | a revision this code does not know (database is newer) | 503 |
+
+The demo profile is only seeded once the schema is `current`.
+
+Rules:
+
+- Run `python -m alembic upgrade head` as a **separate step before** starting
+  the application, never from inside it. The URL comes from `DATABASE_URL`
+  (same normalization as the app).
+- Concurrent `alembic upgrade` runs are safe: `migrations/env.py` holds a
+  PostgreSQL advisory lock for the whole migration, so a second run waits
+  and then finds nothing to do.
+- Revisions `0001` (baseline) and `0002` (reconciliation) cannot be
+  downgraded; `alembic downgrade` below them raises an error instead of
+  dropping data.
+
+### Adopting an existing database
+
+Databases created before Alembic (by the old startup code) have tables but no
+`alembic_version`. Running `alembic upgrade head` on one fails on the first
+`CREATE TABLE` and changes nothing. Adopt it **once**, by hand:
+
+```bash
+python -m alembic stamp 0001     # record the baseline without running it
+python -m alembic upgrade head   # 0002 reconciles the known drift
+python -m alembic check          # expect: No new upgrade operations detected.
+```
+
+`0002` inspects the catalog before every change and refuses (changing
+nothing) if the database is not in a shape it recognises. Validate on a copy
+first (for Neon: a branch of the production database). Do not stamp a
+database whose shape you have not verified.
 
 ## Deploying on Render
 
@@ -284,7 +339,11 @@ PostgreSQL expires 30 days after creation and is then deleted. To deploy:
 2. **New + → New Blueprint**, connect your GitHub account if prompted.
 3. Pick the **Trace** repository. When prompted for `DATABASE_URL`, paste the
    direct (non-pooled) connection string of a PostgreSQL database that does not
-   expire. Tables are created automatically on startup.
+   expire. The build command ends with `python -m alembic upgrade head`, so
+   each deploy migrates the database before the new instance starts; a failed
+   migration fails the deploy and the previous version keeps serving. An
+   existing pre-Alembic database must be [adopted](#adopting-an-existing-database)
+   once before the first such deploy.
 4. Click **Apply**. After the first build completes (a few minutes), the app
    is live at the service URL shown by Render. `GET /livez` confirms the process
    is up; `GET /health` confirms the database connection (503 if unavailable).
@@ -541,8 +600,6 @@ Interactive docs: `GET /docs` (Swagger UI).
 - The background worker is **in-process**; queued jobs are lost on process
   restart. That is acceptable for local development — a durable broker
   (Celery/Redis, SQS, etc.) is future work.
-- Schema management uses `create_all` plus idempotent `ADD COLUMN IF NOT
-  EXISTS` upgrades (`app/schema.py`), not Alembic migrations.
 - No GitHub **webhooks** (pull-based sync only).
 - Rate limits are handled gracefully but there is no OAuth token refresh.
 - Domain inference is **deterministic and evidence-based**, not learned. It

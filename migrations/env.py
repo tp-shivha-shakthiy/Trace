@@ -7,6 +7,10 @@
   before autogenerate compares it against the database.
 * Online migrations run on SQLAlchemy's async engine; Alembic's synchronous
   migration API is bridged with ``AsyncConnection.run_sync``.
+* Every online run holds a PostgreSQL transaction-level advisory lock, taken
+  before Alembic reads the current revision. Concurrent ``alembic upgrade``
+  processes (e.g. two release steps) therefore run one after another: the
+  second waits, then finds the database already at head and does nothing.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from alembic import context
 from app import _loop
 from app.config import get_settings
 from app.database import DB_CONNECT_TIMEOUT_SECONDS, Base
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -29,6 +33,9 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
+
+# Arbitrary constant identifying "TRACE schema migration" among advisory locks.
+MIGRATION_LOCK_KEY = 7_303_011_520_250_906
 
 
 def get_database_url() -> str:
@@ -61,6 +68,10 @@ def run_migrations_offline() -> None:
 def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, **_configure_options())
     with context.begin_transaction():
+        # Released automatically when the migration transaction ends.
+        connection.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK_KEY}
+        )
         context.run_migrations()
 
 

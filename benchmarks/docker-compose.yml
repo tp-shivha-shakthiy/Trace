@@ -17,6 +17,17 @@ services:
       timeout: 5s
       retries: 15
 
+  # Throwaway database, so migrations run automatically before the backend.
+  migrate:
+    image: trace:multi-stage
+    build: ..
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://trace:trace@postgres:5432/trace
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build: ..
     image: trace:multi-stage
@@ -25,5 +36,5 @@ services:
     ports:
       - "127.0.0.1:18000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
