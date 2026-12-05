@@ -11,6 +11,9 @@ followed by the reconciliation revision, never upgraded through this one.
 Running it against such a database fails on the first ``CREATE TABLE`` and,
 because PostgreSQL DDL is transactional, changes nothing.
 
+The baseline cannot be downgraded: ``downgrade()`` raises ``CommandError``
+rather than dropping tables that, on an adopted database, hold real data.
+
 Primary and foreign keys are unnamed in the models, so PostgreSQL names them
 ``<table>_pkey`` and ``<table>_<column>_fkey`` - the same names that
 ``Base.metadata.create_all`` produced in existing databases.
@@ -24,6 +27,7 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from alembic.util import CommandError
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
@@ -251,17 +255,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_github_events_owner_id", table_name="github_events")
-    op.drop_index("ix_github_events_developer_occurred", table_name="github_events")
-    op.drop_table("github_events")
-    op.drop_index("ix_sync_jobs_developer_username", table_name="sync_jobs")
-    op.drop_table("sync_jobs")
-    op.drop_index("ix_repositories_owner_id", table_name="repositories")
-    op.drop_index("ix_repositories_developer_id", table_name="repositories")
-    op.drop_table("repositories")
-    op.drop_index("ix_fetched_developers_owner_id", table_name="fetched_developers")
-    op.drop_table("fetched_developers")
-    op.drop_index("ix_auth_sessions_developer_id", table_name="auth_sessions")
-    op.drop_table("auth_sessions")
-    op.drop_index(op.f("ix_developers_username"), table_name="developers")
-    op.drop_table("developers")
+    # The baseline is stamped onto databases that already hold real data, so
+    # "undoing" it would mean dropping every TRACE table. Refuse instead.
+    raise CommandError(
+        "Revision 0001 (baseline) is irreversible: downgrading below it would "
+        "drop every TRACE table and all of its data. Restore from a backup or "
+        "drop the database deliberately instead."
+    )

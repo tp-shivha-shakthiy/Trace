@@ -224,3 +224,56 @@ def async_test_client(app) -> httpx.AsyncClient:
         transport=ASGITransport(app=app),
         base_url="http://test",
     )
+
+# --- Alembic / migration tests ---------------------------------------------
+# These fixtures never touch TEST_DATABASE_URL: see tests/disposable_db.py.
+
+
+@pytest.fixture(scope="session")
+def alembic_server_url():
+    """Validated URL of the server that hosts disposable migration databases."""
+    from tests.disposable_db import (
+        AlembicTestDatabaseError,
+        protected_database_urls,
+        resolve_alembic_server_url,
+    )
+
+    try:
+        return resolve_alembic_server_url(
+            os.environ, protected_urls=protected_database_urls(TEST_DATABASE_URL)
+        )
+    except AlembicTestDatabaseError as exc:
+        if exc.skip:
+            pytest.skip(str(exc))
+        pytest.fail(str(exc))
+
+
+@pytest.fixture
+def disposable_database_url(alembic_server_url) -> str:
+    """A brand-new empty database, dropped after the test."""
+    from tests.disposable_db import (
+        create_disposable_database,
+        drop_disposable_database,
+    )
+
+    try:
+        url = create_disposable_database(alembic_server_url)
+    except Exception as exc:  # noqa: BLE001 - report any setup failure plainly
+        pytest.fail(f"Could not create a disposable migration database: {exc}")
+    try:
+        yield url.render_as_string(hide_password=False)
+    finally:
+        drop_disposable_database(alembic_server_url, url)
+
+
+@pytest.fixture
+def point_settings_at(monkeypatch):
+    """Point TRACE settings (and therefore migrations/env.py) at a URL."""
+    from app.config import get_settings
+
+    def _point(url: str) -> None:
+        monkeypatch.setenv("DATABASE_URL", url)
+        get_settings.cache_clear()
+
+    yield _point
+    get_settings.cache_clear()

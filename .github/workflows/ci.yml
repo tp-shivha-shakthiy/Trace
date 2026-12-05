@@ -47,7 +47,7 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Lint (ruff)
-        run: ruff check app tests trace_schema.py serve.py
+        run: ruff check app tests migrations trace_schema.py serve.py
 
       # Run via "python -m pytest" so the repo root is on sys.path: the "app"
       # package is a top-level source directory (not pip-installed), and the
@@ -55,4 +55,8 @@ jobs:
       - name: Run tests
         env:
           TRACE_TEST_DATABASE_URL: postgresql+psycopg://trace:trace@localhost:5432/trace_test
+          # Migration tests create and drop their own trace_alembic_test_*
+          # databases on this server; they never touch trace_test. Under CI a
+          # missing value fails these tests instead of skipping them.
+          TRACE_ALEMBIC_TEST_DATABASE_URL: postgresql+psycopg://trace:trace@localhost:5432/postgres
         run: python -m pytest -v
