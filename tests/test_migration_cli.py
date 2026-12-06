@@ -52,6 +52,17 @@ def test_cli_upgrade_head_migrates_a_fresh_database(disposable_database_url):
     assert code == 0 and "No new upgrade operations detected" in out, out
 
 
+def test_cli_logs_target_without_password(disposable_database_url):
+    from sqlalchemy.engine import make_url
+
+    url = make_url(disposable_database_url)
+    code, out = _run(disposable_database_url, "upgrade", "head")
+    assert code == 0, out
+    assert f"Migrating database '{url.database}' on {url.host}" in out
+    assert f"as {url.username}" in out
+    assert f":{url.password}@" not in out
+
+
 def test_lock_key_matches_env():
     env_source = (REPO_ROOT / "migrations" / "env.py").read_text(encoding="utf-8")
     assert f"MIGRATION_LOCK_KEY = {MIGRATION_LOCK_KEY:_}" in env_source
