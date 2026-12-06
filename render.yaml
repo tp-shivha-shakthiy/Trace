@@ -4,7 +4,8 @@
 #   Dashboard -> New + -> New Blueprint -> pick the repo -> Apply.
 # The database is NOT provisioned here: Render's free PostgreSQL expires after
 # 30 days and is then deleted. Create one with a provider that does not expire
-# it and set DATABASE_URL in the Render dashboard.
+# it and set DATABASE_URL (the restricted runtime role) in the Render
+# dashboard. See README, "Deploying to production".
 #
 # Python version is pinned via the ``.python-version`` file (Render reads it
 # for both build and run; see https://render.com/docs/python-version).
@@ -15,22 +16,22 @@ services:
     runtime: python
     plan: free
     region: oregon
-    autoDeployTrigger: commit
-    # Alembic owns the schema. Migrations are the last build step, so they run
-    # once per deploy, before the new instance starts; if they fail, the deploy
-    # fails and the previous version keeps serving. (Render's preDeployCommand
-    # would be the natural place, but it requires a paid plan; on a paid plan,
-    # move `python -m alembic upgrade head` there.) The application itself only
-    # verifies the revision, read-only, at startup.
-    #
-    # An existing database created before Alembic must be adopted ONCE, by
-    # hand, before the first deploy that contains this step: see README,
-    # "Adopting an existing database".
-    buildCommand: pip install -r requirements.txt && npm --prefix frontend ci && npm --prefix frontend run build && python -m alembic upgrade head
+    # Deploys are started ONLY by the release workflow
+    # (.github/workflows/ci.yml, job "release"), after it has migrated the
+    # database with the owner credential. Render must never deploy a commit
+    # on its own: that could run new code before its migration. Keep this off.
+    autoDeployTrigger: "off"
+    # No migrations here. Render passes service environment variables to the
+    # build as well as to the running app, so the owner credential needed for
+    # DDL must never be stored on this service. The application only verifies
+    # the schema revision, read-only, at startup.
+    buildCommand: pip install -r requirements.txt && npm --prefix frontend ci && npm --prefix frontend run build
     startCommand: python serve.py
     # Liveness only: a database outage must not block deploys or cause restarts.
     healthCheckPath: /livez
     envVars:
+      # The RESTRICTED runtime role (trace_app): row access only, owns
+      # nothing. Never put the owner/migration credential on this service.
       - key: DATABASE_URL
         sync: false
       - key: GITHUB_API_URL

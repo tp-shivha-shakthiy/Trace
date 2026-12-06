@@ -4,6 +4,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Re-run a release of main (e.g. after a failed Render deploy or a
+  # dashboard rollback). The release job still runs only for main.
+  workflow_dispatch:
+
+# Least privilege for GITHUB_TOKEN in every job. The release job uses it only
+# to read the head of main (scripts.release_guard).
+permissions:
+  contents: read
+
+# One run at a time per ref. On main, runs queue in push order and are never
+# cancelled mid-release (a newer queued run replaces an older queued one,
+# which is safe because main is linear and the newer run releases a superset).
+# On other refs (pull requests, branches) a newer run cancels the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   lint-and-test:
@@ -47,7 +63,7 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Lint (ruff)
-        run: ruff check app tests migrations benchmarks serve.py
+        run: ruff check app tests migrations benchmarks scripts serve.py
 
       # Run via "python -m pytest" so the repo root is on sys.path: the "app"
       # package is a top-level source directory (not pip-installed), and the
@@ -60,3 +76,112 @@ jobs:
           # missing value fails these tests instead of skipping them.
           TRACE_ALEMBIC_TEST_DATABASE_URL: postgresql+psycopg://trace:trace@localhost:5432/postgres
         run: python -m pytest -v
+
+  # Production release: migrate with the owner credential, then deploy that
+  # exact commit. Render auto-deploy is off (render.yaml), so this job is the
+  # only automatic path to production, and a failed step stops the release:
+  #
+  #   tests -> role audit -> alembic upgrade head -> grants + full audit
+  #         -> Render deploy of $GITHUB_SHA -> wait for "live" -> /health
+  #
+  # One job (not separate migrate/deploy jobs) so a later run can never
+  # migrate between an earlier run's migration and its deploy. Release order
+  # is also enforced by freshness checks: before migrating, and again
+  # immediately before triggering Render, the commit must still be the head of
+  # main on GitHub, so a stale run (or a re-run of an old one) aborts without
+  # deploying older code.
+  #
+  # The owner credential exists only in the GitHub "production" environment
+  # and is passed as DATABASE_URL to the database steps of this job alone; the
+  # Render service only ever has the restricted runtime role.
+  #
+  # REQUIRED repository setting: Settings -> Environments -> production ->
+  # Deployment branches and tags -> "Selected branches and tags" -> main only.
+  # The `if:` below cannot protect the secrets on its own: a pull request from
+  # a branch of this repository runs that branch's copy of this file, which
+  # could add its own job using `environment: production`. Only the
+  # environment's branch rule stops such a job from receiving the secrets.
+  release:
+    name: Release (migrate, then deploy)
+    needs: lint-and-test
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Deployment branches for this environment must be restricted to main
+    # (see the REQUIRED setting above).
+    environment: production
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    env:
+      RUNTIME_DB_ROLE: ${{ vars.RUNTIME_DB_ROLE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Keep GITHUB_TOKEN out of .git/config: later steps run repository
+          # code next to the owner credential.
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check this commit is still the head of main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m scripts.release_guard --branch main
+
+      - name: Check release configuration
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+          RENDER_SERVICE_URL: ${{ vars.RENDER_SERVICE_URL }}
+        run: |
+          missing=0
+          for name in MIGRATION_DATABASE_URL RENDER_API_KEY RENDER_SERVICE_ID \
+                      RENDER_SERVICE_URL RUNTIME_DB_ROLE; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not configured in the production environment"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Audit runtime role (before migrating)
+        env:
+          DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+        run: python -m scripts.db_roles audit --roles-only
+
+      - name: Migrate (owner credential)
+        env:
+          DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+        run: |
+          python -m alembic upgrade head
+          python -m alembic current
+          python -m alembic check
+
+      - name: Grant and audit runtime role
+        env:
+          DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+        run: |
+          python -m scripts.db_roles grant
+          python -m scripts.db_roles audit
+
+      # --require-head re-checks freshness immediately before the deploy is
+      # triggered: a newer commit may have landed while this run migrated.
+      - name: Deploy this commit to Render
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+          RENDER_SERVICE_URL: ${{ vars.RENDER_SERVICE_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          python -m scripts.render_deploy
+          --commit "$GITHUB_SHA"
+          --require-head main
