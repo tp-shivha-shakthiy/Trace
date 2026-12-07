@@ -27,6 +27,7 @@ from app.services import profiles
 from app.services.ingestion import IngestionService
 from app.services.jobs import IngestionJobWorker
 from app.services.sync_coverage import IngestionLimits
+from app.services.sync_coverage import job_coverage as job_coverage_for
 from sqlalchemy import func, select
 from tests.conftest import (
     TEST_DATABASE_URL,
@@ -395,27 +396,31 @@ async def test_sync_result_job_and_profile_expose_truncation(
     assert coverage["complete"] is not (repos_truncated or events_truncated)
 
 
-async def test_unfinished_or_failed_job_reports_no_truncation(session_factory, app):
+@pytest.mark.parametrize("status", ["queued", "running", "failed"])
+async def test_unfinished_or_failed_job_reports_unknown_coverage(
+    session_factory, app, status
+):
+    """Large counts on a job that did not succeed must not read as complete."""
     async with session_factory() as session:
         async with session.begin():
-            failed = SyncJob(
+            job = SyncJob(
                 developer_username="octocat",
-                status="failed",
-                repositories_synced=500,
-                events_fetched=500,
+                status=status,
+                repositories_synced=0,
+                events_fetched=0,
             )
-            session.add(failed)
-        job_id = failed.id
+            session.add(job)
+        job_id = job.id
 
     async with async_test_client(app) as client:
-        job = (await client.get(f"/api/v1/sync/{job_id}")).json()
+        body = (await client.get(f"/api/v1/sync/{job_id}")).json()
 
-    assert job["repositories_truncated"] is False
-    assert job["events_truncated"] is False
-    assert job["repositories_limit"] == IngestionLimits.from_settings().repositories
+    assert body["repositories_truncated"] is None
+    assert body["events_truncated"] is None
+    assert body["repositories_limit"] == IngestionLimits.from_settings().repositories
 
 
-async def test_profile_without_successful_sync_has_no_coverage(session_factory):
+async def test_profile_never_synced_by_this_owner_has_no_coverage(session_factory):
     async with session_factory() as session:
         async with session.begin():
             owner = Developer(username="octocat", github_id=1)
@@ -424,6 +429,133 @@ async def test_profile_without_successful_sync_has_no_coverage(session_factory):
         owner_row = await session.scalar(select(Developer))
         profile = await profiles.get_my_profile(session, owner_row)
     assert profile["sync_coverage"] is None
+
+
+async def _seed_owner_with_jobs(session_factory, statuses: list[str]) -> int:
+    """Owner ``octocat`` with jobs created in the given order (oldest first)."""
+    async with session_factory() as session:
+        async with session.begin():
+            owner = Developer(username="octocat", github_id=1)
+            session.add(owner)
+        owner_id = owner.id
+    for status in statuses:
+        async with session_factory() as session:
+            async with session.begin():
+                session.add(
+                    SyncJob(
+                        developer_username="octocat",
+                        owner_id=owner_id,
+                        developer_id=owner_id if status == "succeeded" else None,
+                        status=status,
+                        repositories_synced=1,
+                        events_fetched=1,
+                        repositories_truncated=(
+                            False if status == "succeeded" else None
+                        ),
+                        events_truncated=False if status == "succeeded" else None,
+                    )
+                )
+    return owner_id
+
+
+async def _coverage(session_factory, owner_id: int) -> dict | None:
+    async with session_factory() as session:
+        owner_row = await session.get(Developer, owner_id)
+        profile = await profiles.get_my_profile(session, owner_row)
+    return profile["sync_coverage"]
+
+
+@pytest.mark.parametrize("newer", ["queued", "running", "failed"])
+async def test_newer_unfinished_or_failed_attempt_makes_profile_incomplete(
+    session_factory, newer
+):
+    owner_id = await _seed_owner_with_jobs(session_factory, ["succeeded", newer])
+
+    coverage = await _coverage(session_factory, owner_id)
+
+    assert coverage["complete"] is False
+    assert coverage["latest_attempt_status"] == newer
+    # The data shown still comes from the earlier successful sync.
+    assert coverage["job_id"] is not None
+    assert coverage["job_id"] != coverage["latest_attempt_job_id"]
+    assert coverage["repositories_truncated"] is False
+
+
+async def test_only_failed_attempts_give_incomplete_unknown_coverage(session_factory):
+    owner_id = await _seed_owner_with_jobs(session_factory, ["failed", "failed"])
+
+    coverage = await _coverage(session_factory, owner_id)
+
+    assert coverage["complete"] is False
+    assert coverage["job_id"] is None
+    assert coverage["repositories_truncated"] is None
+    assert coverage["events_truncated"] is None
+    assert coverage["latest_attempt_status"] == "failed"
+
+
+async def test_success_after_failure_is_complete_again(session_factory):
+    owner_id = await _seed_owner_with_jobs(session_factory, ["failed", "succeeded"])
+
+    coverage = await _coverage(session_factory, owner_id)
+
+    assert coverage["complete"] is True
+    assert coverage["job_id"] == coverage["latest_attempt_job_id"]
+
+
+# Coverage is the exact pagination result recorded by the worker (revision
+# 0003), never derived from stored counts or the limits configured now.
+
+
+async def test_duplicate_on_full_last_page_does_not_hide_truncation(session_factory):
+    settings = _settings(ingestion_repos_per_page=2, ingestion_repos_max_pages=2)
+    repos = [make_repo(i) for i in range(5)]
+    base = make_github_handler(repos=repos)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/users/octocat/repos":
+            page = int(request.url.params["page"])
+            # Page 2 is full but repeats a repo from page 1; GitHub has more.
+            return httpx.Response(200, json={1: repos[0:2], 2: repos[1:3]}[page])
+        return base(request)
+
+    worker = IngestionJobWorker(
+        session_factory, _github(handler, settings), concurrency=1
+    )
+    await worker.start()
+    try:
+        job_id = await worker.create_and_enqueue("octocat")
+        job = await _wait(worker, job_id, "succeeded")
+    finally:
+        await worker.stop()
+
+    assert job.repositories_synced == 3  # 4 fetched, 1 duplicate
+    assert job.repositories_truncated is True  # recorded from the raw pages
+    coverage = job_coverage_for(job, IngestionLimits.from_settings(settings))
+    assert coverage["repositories_truncated"] is True
+
+
+async def test_raising_limits_later_does_not_rewrite_historical_coverage(
+    session_factory,
+):
+    old = _settings(ingestion_repos_per_page=1, ingestion_repos_max_pages=2)
+    handler = make_github_handler(repos=[make_repo(i) for i in range(3)])
+    worker = IngestionJobWorker(session_factory, _github(handler, old), concurrency=1)
+    await worker.start()
+    try:
+        job_id = await worker.create_and_enqueue("octocat")
+        job = await _wait(worker, job_id, "succeeded")
+    finally:
+        await worker.stop()
+    assert job_coverage_for(job, IngestionLimits.from_settings(old))[
+        "repositories_truncated"
+    ] is True
+
+    raised = IngestionLimits.from_settings(
+        _settings(ingestion_repos_per_page=100, ingestion_repos_max_pages=2)
+    )
+    # That sync really was truncated; reading it under new limits must not
+    # turn it into a complete one.
+    assert job_coverage_for(job, raised)["repositories_truncated"] is True
 
 
 async def test_profile_coverage_follows_latest_successful_sync(session_factory):
@@ -533,3 +665,228 @@ async def test_transferred_repository_moves_to_new_owner_events_stay(session_fac
     assert "bob/tool" not in alice_names
     assert "bob/tool" in bob_names
     assert await _count(session_factory, Repository, Repository.github_id == 700) == 1
+
+
+# --- Recorded coverage (revision 0003) --------------------------------------
+
+
+async def _run_job(session_factory, handler, settings, **enqueue) -> SyncJob:
+    worker = IngestionJobWorker(
+        session_factory, _github(handler, settings), concurrency=1
+    )
+    await worker.start()
+    try:
+        job_id = await worker.create_and_enqueue("octocat", **enqueue)
+        return await _wait(worker, job_id, "succeeded")
+    finally:
+        await worker.stop()
+
+
+@pytest.mark.parametrize(
+    ("repos", "events", "expected"),
+    [(1, 2, (False, False)), (3, 2, (True, False)), (1, 5, (False, True))],
+)
+async def test_worker_records_exact_flags_on_the_job_row(
+    session_factory, repos, events, expected
+):
+    job = await _run_job(
+        session_factory,
+        make_github_handler(
+            repos=[make_repo(i) for i in range(repos)],
+            events=[make_event(i) for i in range(events)],
+        ),
+        _limited_settings(),  # limits: 2 repositories, 3 events
+    )
+
+    assert (job.repositories_truncated, job.events_truncated) == expected
+
+
+async def test_duplicates_on_a_partial_last_page_are_not_truncation(session_factory):
+    settings = _settings(ingestion_repos_per_page=2, ingestion_repos_max_pages=3)
+    repos = [make_repo(i) for i in range(3)]
+    base = make_github_handler(repos=repos)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/users/octocat/repos":
+            page = int(request.url.params["page"])
+            # Page 2 is short (the end) and repeats one repo from page 1.
+            return httpx.Response(200, json={1: repos[0:2], 2: [repos[1]]}[page])
+        return base(request)
+
+    job = await _run_job(session_factory, handler, settings)
+
+    assert job.repositories_synced == 2
+    assert job.repositories_truncated is False
+
+
+async def test_data_filling_the_last_allowed_page_exactly_reads_as_truncated(
+    session_factory,
+):
+    """GitHub gives no total, so a full last page may hide more data."""
+    settings = _settings(ingestion_repos_per_page=2, ingestion_repos_max_pages=2)
+    job = await _run_job(
+        session_factory,
+        make_github_handler(repos=[make_repo(i) for i in range(4)]),
+        settings,
+    )
+    assert job.repositories_truncated is True
+
+
+async def _owner_cookie(session_factory) -> tuple[int, str]:
+    from app.services import sessions
+
+    async with session_factory() as session:
+        async with session.begin():
+            owner = Developer(username="octocat", github_id=1)
+            session.add(owner)
+            await session.flush()
+            cookie = await sessions.create_session(session, owner)
+        return owner.id, cookie
+
+
+async def _api(session_factory, settings, cookie, *paths) -> list[dict]:
+    from app.services import sessions
+
+    app = create_app(
+        settings=settings,
+        session_factory=session_factory,
+        github_client=_github(make_github_handler(), settings),
+    )
+    async with async_test_client(app) as client:
+        return [
+            (
+                await client.get(path, cookies={sessions.SESSION_COOKIE: cookie})
+            ).json()
+            for path in paths
+        ]
+
+
+async def test_changed_limits_do_not_change_reported_history(session_factory):
+    owner_id, cookie = await _owner_cookie(session_factory)
+    old = _settings(ingestion_repos_per_page=1, ingestion_repos_max_pages=2)
+    truncated = await _run_job(
+        session_factory,
+        make_github_handler(repos=[make_repo(i) for i in range(3)], events=[]),
+        old,
+        owner_id=owner_id,
+    )
+
+    # The operator raises the limits; the stored counts (2 repositories) are
+    # now far below them, yet that sync really was truncated.
+    raised = _settings(ingestion_repos_per_page=100, ingestion_repos_max_pages=5)
+    job, profile = await _api(
+        session_factory,
+        raised,
+        cookie,
+        f"/api/v1/sync/{truncated.id}",
+        "/api/v1/me/profile",
+    )
+
+    assert job["repositories_truncated"] is True
+    assert job["repositories_limit"] == 500  # limits configured now, for context
+    assert profile["sync_coverage"]["repositories_truncated"] is True
+    assert profile["sync_coverage"]["complete"] is False
+
+    # And the reverse: lowering the limits does not make a complete sync look
+    # truncated.
+    complete = await _run_job(
+        session_factory,
+        make_github_handler(repos=[make_repo(0)], events=[]),
+        old,
+        owner_id=owner_id,
+    )
+    lowered = _settings(ingestion_repos_per_page=1, ingestion_repos_max_pages=1)
+    job, profile = await _api(
+        session_factory,
+        lowered,
+        cookie,
+        f"/api/v1/sync/{complete.id}",
+        "/api/v1/me/profile",
+    )
+    assert job["repositories_truncated"] is False
+    assert profile["sync_coverage"]["complete"] is True
+
+
+async def test_succeeded_job_from_before_0003_reports_unknown_not_complete(
+    session_factory,
+):
+    owner_id, cookie = await _owner_cookie(session_factory)
+    async with session_factory() as session:
+        async with session.begin():
+            legacy = SyncJob(
+                developer_username="octocat",
+                owner_id=owner_id,
+                developer_id=owner_id,
+                status="succeeded",
+                repositories_synced=1,  # small counts: would once read complete
+                events_fetched=1,
+                repositories_truncated=None,
+                events_truncated=None,
+            )
+            session.add(legacy)
+        job_id = legacy.id
+
+    job, profile = await _api(
+        session_factory,
+        _settings(),
+        cookie,
+        f"/api/v1/sync/{job_id}",
+        "/api/v1/me/profile",
+    )
+
+    assert (job["repositories_truncated"], job["events_truncated"]) == (None, None)
+    coverage = profile["sync_coverage"]
+    assert coverage["job_id"] == job_id
+    assert (coverage["repositories_truncated"], coverage["events_truncated"]) == (
+        None,
+        None,
+    )
+    assert coverage["complete"] is False
+
+
+async def test_interrupted_job_after_success_makes_profile_incomplete(
+    session_factory,
+):
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.jobs import INTERRUPTED_MESSAGE
+
+    owner_id, cookie = await _owner_cookie(session_factory)
+    done = await _run_job(
+        session_factory,
+        make_github_handler(),
+        _settings(),
+        owner_id=owner_id,
+    )
+    assert (done.repositories_truncated, done.events_truncated) == (False, False)
+    async with session_factory() as session:
+        async with session.begin():
+            crashed = SyncJob(
+                developer_username="octocat",
+                owner_id=owner_id,
+                status="running",
+                started_at=datetime.now(UTC) - timedelta(hours=1),
+            )
+            session.add(crashed)
+        crashed_id = crashed.id
+    sweeper = IngestionJobWorker(
+        session_factory, _github(make_github_handler()), job_timeout_seconds=60
+    )
+    _, failed = await sweeper.recover_jobs()
+    assert failed == [crashed_id]
+
+    job, profile = await _api(
+        session_factory,
+        _settings(),
+        cookie,
+        f"/api/v1/sync/{crashed_id}",
+        "/api/v1/me/profile",
+    )
+
+    assert job["status"] == "failed"
+    assert job["error_message"] == INTERRUPTED_MESSAGE
+    assert (job["repositories_truncated"], job["events_truncated"]) == (None, None)
+    coverage = profile["sync_coverage"]
+    assert coverage["complete"] is False
+    assert coverage["latest_attempt_status"] == "failed"
+    assert coverage["job_id"] == done.id  # data still from the last success

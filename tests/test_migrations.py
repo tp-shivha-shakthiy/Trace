@@ -170,7 +170,7 @@ def _app_tables(engine) -> set[str]:
 
 def test_upgrade_head_creates_all_six_tables(engine):
     assert _app_tables(engine) == APP_TABLES
-    assert _current_revision(engine) == "0002"
+    assert _current_revision(engine) == "0003"
 
 
 def test_columns_match_orm_models(engine):
@@ -290,7 +290,7 @@ def test_downgrade_from_head_is_refused(engine):
         command.downgrade(_config(), "base")
 
     assert _app_tables(engine) == APP_TABLES
-    assert _current_revision(engine) == "0002"
+    assert _current_revision(engine) == "0003"
     with engine.connect() as conn:
         usernames = conn.execute(text("SELECT username FROM developers")).scalars()
         assert list(usernames) == ["keepme"]
@@ -301,7 +301,7 @@ def test_database_usable_after_refused_downgrade(engine):
         command.downgrade(_config(), "base")
 
     command.upgrade(_config(), "head")  # no-op at head
-    assert _current_revision(engine) == "0002"
+    assert _current_revision(engine) == "0003"
 
     event_sql = text(
         "INSERT INTO github_events (developer_id, owner_id, provider, "

@@ -260,10 +260,13 @@ def test_fresh_database_upgrades_through_0001_and_0002(
         assert _revision(engine) == "0001"
         before = _catalog_snapshot(engine)
 
-        command.upgrade(_config(), "head")
+        command.upgrade(_config(), "0002")
 
         assert _revision(engine) == "0002"
         assert _catalog_snapshot(engine) == before  # no-op on a 0001 database
+
+        command.upgrade(_config(), "head")
+        assert _revision(engine) == "0003"
         _assert_matches_orm(engine)
         command.check(_config())
     finally:
@@ -276,7 +279,7 @@ def test_legacy_database_is_reconciled(legacy):
 
     _adopt(legacy)
 
-    assert _revision(legacy) == "0002"
+    assert _revision(legacy) == "0003"
     assert _unique_kind(legacy, "github_events", EVENT_KEY) == "constraint"
     for table in OWNER_FK_TABLES:
         assert _owner_fk_names(legacy, table) == {f"{table}_owner_id_fkey"}
@@ -350,9 +353,9 @@ def test_rerunning_reconciliation_is_harmless(legacy):
     snapshot = _catalog_snapshot(legacy)
     rows = _row_counts(legacy)
 
-    _adopt(legacy)  # stamp back to 0001 and run 0002 again
+    _adopt(legacy)  # stamp back to 0001 and run 0002 and 0003 again
 
-    assert _revision(legacy) == "0002"
+    assert _revision(legacy) == "0003"
     assert _catalog_snapshot(legacy) == snapshot  # same objects, same oids
     assert _row_counts(legacy) == rows
     command.check(_config())
@@ -508,6 +511,9 @@ def test_missing_or_incompatible_fetched_key_is_refused(legacy, statements, expe
 
 def test_downgrade_below_0002_is_refused(legacy):
     _adopt(legacy)
+    # Start the downgrade at 0002 itself (0003 refuses first otherwise; see
+    # test_migrations.py and test_sync_coverage_migration.py).
+    command.stamp(_config(), "0002")
     rows = _row_counts(legacy)
     snapshot = _catalog_snapshot(legacy)
 

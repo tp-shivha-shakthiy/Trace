@@ -214,6 +214,13 @@ class SyncJob(Base):
     events_persisted: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     events_duplicates: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     repositories_synced: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Exact pagination result of a succeeded sync: True when a page limit
+    # stopped the fetch while GitHub may hold more. NULL = unknown (job not
+    # succeeded, or recorded before revision 0003).
+    repositories_truncated: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True
+    )
+    events_truncated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

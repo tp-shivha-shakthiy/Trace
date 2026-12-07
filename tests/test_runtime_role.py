@@ -251,7 +251,7 @@ def test_grant_gives_exact_privileges_and_audit_passes(two_role_db, point_settin
 
     # The version table is readable, never writable, by the runtime role.
     assert _execute(db.runtime_url, "SELECT version_num FROM alembic_version") == [
-        ("0002",)
+        ("0003",)
     ]
     assert (
         _sqlstate(db.runtime_url, "UPDATE alembic_version SET version_num = 'x'")
@@ -431,7 +431,7 @@ def test_column_level_grants_are_detected_and_removed_by_grant(
         == INSUFFICIENT_PRIVILEGE
     )
     assert _execute(db.admin_url, "SELECT version_num FROM alembic_version") == [
-        ("0002",)
+        ("0003",)
     ]
 
 
@@ -588,7 +588,7 @@ async def test_legacy_initializer_cannot_change_schema_as_runtime_role(
 
     await asyncio.to_thread(adopt)
     before = _catalog(db.admin_url)
-    assert before["version"] == [("0002",)]
+    assert before["version"] == [("0003",)]
 
     # The previous release's startup, exactly: one transaction, retried.
     for _ in range(2):

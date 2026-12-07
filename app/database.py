@@ -23,6 +23,10 @@ def build_engine(database_url: str) -> AsyncEngine:
         database_url,
         pool_pre_ping=True,
         connect_args={"connect_timeout": DB_CONNECT_TIMEOUT_SECONDS},
+        # Statement errors would otherwise embed bound values (OAuth tokens,
+        # session digests, payloads) in exception text, which reaches logs
+        # and sync_jobs.error_message.
+        hide_parameters=True,
     )
 
 

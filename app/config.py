@@ -69,6 +69,11 @@ class Settings(BaseSettings):
 
     # Number of background ingestion workers pulling from the in-process queue.
     sync_worker_concurrency: int = 2
+    # A sync running longer is cancelled and marked failed (rolled back).
+    sync_job_timeout_seconds: float = 900.0
+    # How often queued jobs lost from memory are re-enqueued and running jobs
+    # older than the timeout (plus a grace period) are marked failed.
+    sync_job_recovery_interval_seconds: float = 60.0
 
     # When true (default) and a built ``frontend/dist`` exists at serve time,
     # the FastAPI app mounts the TRACE SPA static assets at ``/``. Disable with

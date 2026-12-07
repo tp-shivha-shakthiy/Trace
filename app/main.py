@@ -134,6 +134,8 @@ def create_app(
         domain_inference=domain_inference,
         concurrency=settings.sync_worker_concurrency,
         language_repos_limit=settings.ingestion_language_repos_limit,
+        job_timeout_seconds=settings.sync_job_timeout_seconds,
+        recovery_interval_seconds=settings.sync_job_recovery_interval_seconds,
     )
 
     @asynccontextmanager

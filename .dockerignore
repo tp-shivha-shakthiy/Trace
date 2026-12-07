@@ -1,9 +1,14 @@
-__pycache__/
-*.pyc
-.env
+# Patterns without **/ match only at the context root.
+**/__pycache__/
+**/*.pyc
+**/.env
 .pytest_cache/
 .ruff_cache/
 tests/
 docs/
 prototype/
 .git/
+# Host builds must not overwrite what `npm ci` / `npm run build` produce in
+# the image (node_modules holds platform-specific native binaries).
+**/node_modules/
+frontend/dist/

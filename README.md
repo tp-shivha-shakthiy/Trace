@@ -320,8 +320,8 @@ Rules:
 - Concurrent `alembic upgrade` runs are safe: `migrations/env.py` holds a
   PostgreSQL advisory lock for the whole migration, so a second run waits
   (at most 5 minutes, then fails) and then finds nothing to do.
-- Revisions `0001` (baseline) and `0002` (reconciliation) cannot be
-  downgraded; `alembic downgrade` below them raises an error instead of
+- Revisions `0001` (baseline), `0002` (reconciliation) and `0003` (sync
+  coverage columns) cannot be downgraded; `alembic downgrade` below them raises an error instead of
   dropping data.
 
 ### Adopting an existing database
@@ -333,7 +333,7 @@ that owns the tables:
 
 ```bash
 python -m alembic stamp 0001     # record the baseline without running it
-python -m alembic upgrade head   # 0002 reconciles the known drift
+python -m alembic upgrade head   # 0002 reconciles the known drift, then 0003
 python -m alembic check          # expect: No new upgrade operations detected.
 ```
 
@@ -468,9 +468,9 @@ running throughout.
    (`MIGRATION_DATABASE_URL` with the new password).
 7. **Adopt**: with the owner credential, `python -m alembic stamp 0001` once.
    Safe now: nothing that can run DDL holds owner rights.
-8. **Merge to `main`**. The release job runs `0002`, `grant`, `audit`, deploys
+8. **Merge to `main`**. The release job runs `0002` and `0003`, `grant`, `audit`, deploys
    the commit and checks `/health`.
-9. **Verify**: `alembic current` shows `0002 (head)`, `alembic check` is clean,
+9. **Verify**: `alembic current` shows `0003 (head)`, `alembic check` is clean,
    `scripts.db_roles audit` passes, `/health` reports `schema_status:
    "current"`.
 
@@ -482,7 +482,7 @@ running throughout.
   change the schema. Deploys from before step 3 carry the old owner password
   and cannot connect at all (database pages fail; nothing is changed). Roll
   forward with **Actions → CI → Run workflow** on `main`.
-- **Schema**: `0001` and `0002` are irreversible. Fix forward with a new
+- **Schema**: `0001`, `0002` and `0003` are irreversible. Fix forward with a new
   revision, or restore a Neon branch / point in time.
 - **Failed release**: a failed migration changed nothing; a failed deploy
   leaves the previous version serving on the migrated schema. Fix, then re-run
@@ -737,11 +737,17 @@ Interactive docs: `GET /docs` (Swagger UI).
 ## Current limitations / future work
 
 **Limitations:**
-- The background worker is **in-process**; queued jobs are lost on process
-  restart, and a job that was running stays `running` in `sync_jobs` (it is
-  never retried or marked failed). Start a new sync to recover. That is
-  acceptable for local development — a durable broker (Celery/Redis, SQS,
-  etc.) is future work and outside M1.
+- The background worker is **in-process** (an `asyncio` queue); PostgreSQL's
+  `sync_jobs` table is the durable record. Jobs survive restarts: a job moves
+  `queued -> running` only through an atomic claim (so it runs once even if
+  delivered twice or seen by two instances), a sync longer than
+  `SYNC_JOB_TIMEOUT_SECONDS` (900) is cancelled and marked failed, and every
+  `SYNC_JOB_RECOVERY_INTERVAL_SECONDS` (60) a sweep re-enqueues queued jobs
+  lost from memory and marks `running` jobs older than the timeout plus a
+  60 s grace as failed (`interrupted`). Jobs interrupted by a graceful stop go
+  back to `queued`. After a hard crash, an interrupted job is reported failed
+  within about timeout + grace + interval, and is **not retried
+  automatically** (start a new sync). A durable broker is not needed for M1.
 - **Private repositories need the `repo` OAuth scope.** A sync the owner runs
   with their own token reads `GET /user/repos` (owned repositories, public
   and private) instead of `GET /users/{username}/repos` (public only), after
@@ -757,8 +763,15 @@ Interactive docs: `GET /docs` (Swagger UI).
   a limit is reported as truncated: `GET /sync/{id}` returns
   `repositories_limit`, `events_limit`, `repositories_truncated` and
   `events_truncated`, and profiles carry `sync_coverage` (`complete: false`).
-  The flags are derived from stored counts, so a developer with exactly the
-  limit is reported as possibly truncated. The SPA does not display them yet.
+  The worker records the exact pagination result in `sync_jobs` (revision
+  `0003`) when a sync succeeds; it is never re-derived from counts or the
+  current limits. Flags are `null` (unknown) for queued, running, failed and
+  interrupted jobs and for syncs recorded before `0003`, and
+  `sync_coverage.complete` is true only when the latest attempt succeeded and
+  both flags are recorded as `false`. A developer whose data fills the last
+  allowed page exactly is reported as truncated (GitHub gives no total to
+  tell). `*_limit` fields show the limits configured now. The SPA does not
+  display coverage yet.
 - **Identity follows the GitHub account id.** A renamed account keeps its row.
   When a username is reused by a different account, the stale row is renamed
   to a `~former-<id>` placeholder (never a valid GitHub login), keeping its

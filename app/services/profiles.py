@@ -307,7 +307,7 @@ async def _assemble_profile(
         "sync_coverage": (
             await latest_coverage(
                 session,
-                developer_id=developer.id,
+                developer=developer,
                 owner_id=owner_id,
                 limits=limits or IngestionLimits.from_settings(),
             )

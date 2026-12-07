@@ -41,10 +41,11 @@ class SyncJobResponse(BaseModel):
     finished_at: datetime | None
     # Most items one sync reads (per_page * max_pages). A succeeded job that
     # reached a limit is truncated: GitHub may hold more than was stored.
+    # None while queued/running and for failed jobs: coverage is unknown.
     repositories_limit: int | None = None
     events_limit: int | None = None
-    repositories_truncated: bool = False
-    events_truncated: bool = False
+    repositories_truncated: bool | None = None
+    events_truncated: bool | None = None
 
 
 class DomainAggregateResponse(BaseModel):
@@ -127,14 +128,20 @@ class DeveloperIntelligenceResponse(BaseModel):
 class SyncCoverageResponse(BaseModel):
     """How much of GitHub the newest successful sync behind a profile read."""
 
-    # False when a sync limit was reached: the profile is a partial view.
+    # True only when the latest attempt succeeded without reaching a limit.
+    # A truncated snapshot, or a newer queued/running/failed attempt, is not
+    # complete.
     complete: bool
-    repositories_truncated: bool
-    events_truncated: bool
+    # None when unknown (no successful sync behind the profile yet).
+    repositories_truncated: bool | None
+    events_truncated: bool | None
     repositories_limit: int
     events_limit: int
-    job_id: str
+    # The successful sync the stored data comes from, if any.
+    job_id: str | None
     synced_at: datetime | None
+    latest_attempt_job_id: str | None = None
+    latest_attempt_status: str | None = None
 
 
 class DeveloperProfileResponse(BaseModel):
