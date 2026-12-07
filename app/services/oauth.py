@@ -10,12 +10,14 @@ from __future__ import annotations
 from urllib.parse import urlencode
 
 import httpx
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.errors import OAuthExchangeFailedError, OAuthNotConfiguredError
 from app.models import Developer
+from app.services import identity
 
 
 def build_authorize_url(
@@ -84,32 +86,52 @@ async def fetch_authenticated_user(
 async def connect_developer(
     session: AsyncSession, github_user: dict, token: str
 ) -> Developer:
-    """Upsert a developer from their GitHub profile, storing the token."""
+    """Upsert the signed-in developer by GitHub account id, storing the token.
+
+    The immutable account id is the identity key: a renamed account keeps its
+    row (data, sessions), and a reused username never signs a different
+    account into the previous owner's row (see ``app.services.identity``).
+    Runs inside the caller's transaction.
+    """
+    github_id = github_user.get("id")
+    login = github_user.get("login")
+    if not identity.is_known_github_id(github_id) or not isinstance(login, str):
+        raise OAuthExchangeFailedError(
+            "GitHub user fetch failed: response has no account id or login"
+        )
     values = {
-        "github_id": github_user.get("id"),
-        "username": github_user["login"],
+        "github_id": github_id,
+        "username": login,
         "name": github_user.get("name"),
         "avatar_url": github_user.get("avatar_url"),
         "html_url": github_user.get("html_url"),
         "company": github_user.get("company"),
         "location": github_user.get("location"),
         "bio": github_user.get("bio"),
-        "followers": github_user.get("followers", 0),
-        "following": github_user.get("following", 0),
-        "public_repos": github_user.get("public_repos", 0),
+        "followers": github_user.get("followers") or 0,
+        "following": github_user.get("following") or 0,
+        "public_repos": github_user.get("public_repos") or 0,
+        "github_token": token,
     }
-    set_ = {**values, "github_token": token}
-    set_ = {key: value for key, value in set_.items() if key != "username"}
-    stmt = (
-        pg_insert(Developer)
-        .values(**values, github_token=token)
-        .on_conflict_do_update(
-            index_elements=[Developer.username],
-            set_=set_,
-        )
-        .returning(Developer.id)
+    developer_id = await identity.claim_username(
+        session, github_id=github_id, username=login
     )
-    developer_id = (await session.execute(stmt)).scalar_one()
-    developer = await session.get(Developer, developer_id)
+    if developer_id is not None:
+        await session.execute(
+            update(Developer).where(Developer.id == developer_id).values(**values)
+        )
+    else:
+        # ON CONFLICT on the account id covers two first sign-ins racing.
+        stmt = (
+            pg_insert(Developer)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=[Developer.github_id],
+                set_={k: v for k, v in values.items() if k != "github_id"},
+            )
+            .returning(Developer.id)
+        )
+        developer_id = (await session.execute(stmt)).scalar_one()
+    developer = await session.get(Developer, developer_id, populate_existing=True)
     assert developer is not None
     return developer

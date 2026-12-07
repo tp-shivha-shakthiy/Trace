@@ -36,7 +36,10 @@ async def test_sync_and_profile_flow(app, session_factory):
         async with session.begin():
             session.add(
                 Developer(
-                    github_id=999,
+                    # Same account id the mocked GitHub reports for octocat;
+                    # a different id means the username was reused, and the
+                    # sync refuses to merge the two accounts.
+                    github_id=1,
                     username="octocat",
                     name="Octocat",
                     is_demo=True,
