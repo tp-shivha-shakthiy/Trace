@@ -51,7 +51,7 @@ async def test_rate_limit_retries_then_raises():
     assert state.calls == 1  # no Retry-After -> no retry
 
 
-async def test_rate_limit_with_retry_after_succeeds():
+async def test_rate_limit_with_retry_after_raises_when_retries_exhausted():
     def handler(request):
         return httpx.Response(
             429,
@@ -64,7 +64,8 @@ async def test_rate_limit_with_retry_after_succeeds():
         await client.get_user("octocat")
 
 
-async def test_get_user_repos_paginates():
+async def test_get_user_repos_single_page():
+    # Multi-page behaviour: tests/test_sync_reliability.py.
     repos = [make_repo(i) for i in range(5)]
     client = _client(make_github_handler(repos=repos))
     fetched = await client.get_user_repos("octocat")

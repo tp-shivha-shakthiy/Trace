@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     github_api_url: str = "https://api.github.com"
     github_timeout_seconds: float = 15.0
     github_retries: int = 2
+    # Longest Retry-After (seconds) a sync will sleep through; longer waits
+    # fail the sync with a rate-limit error instead of blocking a worker.
+    github_max_retry_wait_seconds: float = 60.0
 
     # GitHub OAuth (see app/api/routes_auth.py). Optional in v0.3.
     github_oauth_client_id: str | None = None

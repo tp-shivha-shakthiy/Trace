@@ -19,6 +19,52 @@ from app.config import Settings
 from app.errors import GitHubApiError, GitHubNotFoundError, GitHubRateLimitError
 
 
+class PagedList(list):
+    """Items from a paginated endpoint.
+
+    ``truncated`` is True when the page limit stopped the walk while the last
+    page was full, i.e. GitHub may have more items than were read.
+    """
+
+    truncated: bool = False
+
+
+def _error_message(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return response.reason_phrase
+    if isinstance(body, dict) and isinstance(body.get("message"), str):
+        return body["message"]
+    return response.reason_phrase
+
+
+def _is_rate_limited(response: httpx.Response) -> bool:
+    """True when a 403 is GitHub's primary or secondary rate limit.
+
+    GitHub also answers 403 for plain permission failures; those must not be
+    reported (or retried) as rate limits.
+    """
+    if response.headers.get("Retry-After") is not None:
+        return True
+    if response.headers.get("X-RateLimit-Remaining") == "0":
+        return True
+    return "rate limit" in _error_message(response).lower()
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    """Parse a Retry-After header given in seconds; None if absent/invalid."""
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    if seconds != seconds or seconds < 0:  # NaN or negative
+        return None
+    return seconds
+
+
 class GitHubClient:
     """Thin async wrapper around the GitHub REST API."""
 
@@ -72,13 +118,21 @@ class GitHubClient:
                 await asyncio.sleep(0.5 * attempts)
                 continue
 
-            if response.status_code == 404:
+            status = response.status_code
+            if status == 404:
                 raise GitHubNotFoundError(path)
-            if response.status_code in (403, 429):
-                # GitHub signals retry willingness via Retry-After (seconds).
+            if status == 429 or (status == 403 and _is_rate_limited(response)):
                 retry_after = response.headers.get("Retry-After")
-                if retry_after and attempts <= self._settings.github_retries:
-                    await asyncio.sleep(float(retry_after))
+                wait = _retry_after_seconds(retry_after)
+                # Honour Retry-After only when it is short enough to wait in
+                # the worker; a long or missing one (primary limit exhausted
+                # until X-RateLimit-Reset) fails the sync instead of blocking.
+                if (
+                    wait is not None
+                    and wait <= self._settings.github_max_retry_wait_seconds
+                    and attempts <= self._settings.github_retries
+                ):
+                    await asyncio.sleep(wait)
                     continue
                 remaining = response.headers.get("X-RateLimit-Remaining")
                 reset = response.headers.get("X-RateLimit-Reset")
@@ -86,14 +140,21 @@ class GitHubClient:
                     f"{path} (retry-after={retry_after}, remaining={remaining}, "
                     f"reset={reset})"
                 )
-            if response.status_code >= 500:
+            if status >= 500:
                 if attempts > self._settings.github_retries:
-                    raise GitHubApiError(f"{path} returned {response.status_code}")
+                    raise GitHubApiError(f"{path} returned {status}")
                 await asyncio.sleep(0.5 * attempts)
                 continue
-
-            response.raise_for_status()
-            return response.json()
+            if status >= 400:
+                # 401 bad credentials, 403 forbidden (not a rate limit), 422, ...
+                # are not transient: fail with a typed error, never retry.
+                raise GitHubApiError(
+                    f"{path} returned {status}: {_error_message(response)}"
+                )
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise GitHubApiError(f"{path} returned invalid JSON") from exc
 
     async def _paginated(
         self,
@@ -101,8 +162,9 @@ class GitHubClient:
         params: dict[str, Any],
         max_pages: int,
         token: str | None = None,
-    ) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = []
+    ) -> PagedList:
+        items = PagedList()
+        seen_ids: set[Any] = set()
         for page in range(1, max_pages + 1):
             page_params = {**params, "page": page}
             result = await self._request(
@@ -110,9 +172,22 @@ class GitHubClient:
             )
             if not isinstance(result, list):
                 raise GitHubApiError(f"{path} did not return a list")
-            items.extend(result)
+            for item in result:
+                # Offset pagination shifts when items are added while we page
+                # (new events, new repos), so one item can appear on two
+                # pages. Keep the first copy.
+                item_id = item.get("id") if isinstance(item, dict) else None
+                if item_id is not None:
+                    if item_id in seen_ids:
+                        continue
+                    seen_ids.add(item_id)
+                items.append(item)
             if len(result) < page_params["per_page"]:
                 break
+        else:
+            # Every allowed page was full: GitHub may hold more items than
+            # this sync read.
+            items.truncated = max_pages > 0
         return items
 
     async def get_user(
@@ -120,9 +195,35 @@ class GitHubClient:
     ) -> dict[str, Any]:
         return await self._request("GET", f"/users/{username}", token=token)
 
+    async def get_authenticated_user(self, *, token: str) -> dict[str, Any]:
+        """``GET /user``: the account the token belongs to."""
+        return await self._request("GET", "/user", token=token)
+
+    async def get_authenticated_user_repos(self, *, token: str) -> PagedList:
+        """Repositories the token's account owns, public and private.
+
+        ``GET /users/{username}/repos`` lists public repositories only, so a
+        sync running with the owner's token reads ``GET /user/repos``.
+        ``affiliation=owner`` keeps collaborator and organization repositories
+        out, matching the public endpoint's default ``type=owner``.
+        ``visibility=all`` returns private repositories only when the token
+        carries a scope that grants them (``repo`` for OAuth apps). ``type``
+        is not sent: GitHub rejects it together with these parameters (422).
+        """
+        return await self._paginated(
+            "/user/repos",
+            params={
+                "per_page": self._settings.ingestion_repos_per_page,
+                "affiliation": "owner",
+                "visibility": "all",
+            },
+            max_pages=self._settings.ingestion_repos_max_pages,
+            token=token,
+        )
+
     async def get_user_repos(
         self, username: str, *, token: str | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> PagedList:
         return await self._paginated(
             f"/users/{username}/repos",
             params={"per_page": self._settings.ingestion_repos_per_page},
@@ -139,7 +240,7 @@ class GitHubClient:
 
     async def get_user_events(
         self, username: str, *, token: str | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> PagedList:
         return await self._paginated(
             f"/users/{username}/events",
             params={"per_page": self._settings.ingestion_events_per_page},
