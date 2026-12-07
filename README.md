@@ -161,13 +161,20 @@ before installing Python deps).
 ```
 frontend/
   src/
-    api.ts           # fetch helpers + TypeScript API types
+    api.ts           # fetch helpers (the only module that calls the API)
     types.ts         # mirrors app/schemas.py response shapes
-    components.tsx   # DomainSignalCard, ScoreBar, badges, charts
-    pages/
-      Home.tsx       # search + list of synced developers
-      Developer.tsx  # profile with signals, stats, repos, activity
-    styles.css       # dark theme, no CSS framework
+    lib/
+      theme.tsx      # light/dark/system theme, persisted in localStorage
+      session.tsx    # signed-in identity (GET /api/v1/me), logout
+      workspace.tsx  # loads every profile the viewer may see
+      derive.ts      # pure aggregations: repos, findings, activity, evidence source lookup
+      methodology.ts # documented Intelligence V1 rules, for display only
+      format.ts      # dates, numbers, labels
+    components/      # shell, primitives, charts, insight + activity components
+    pages/           # Overview, Repositories, RepositoryDetail, Developers,
+                     # Developer (/me + /developers/:username), Activity,
+                     # Insights, EvidenceExplorer, NotFound
+    styles.css       # design tokens (both themes) + components, no CSS framework
   vite.config.ts     # dev proxy to http://localhost:8000
   tsconfig.json
 ```
@@ -195,11 +202,12 @@ trace/
   frontend/         React 19 + Vite + TypeScript SPA
   docs/             architecture and design documents
   tests/            automated test suite (runs against real PostgreSQL)
-  .github/workflows/ci.yml   CI: frontend build, ruff, pytest
+  .github/workflows/ci.yml   CI (frontend build, ruff, pytest) + production release job
   Dockerfile                 multi-stage build (frontend + Python runtime)
   alembic.ini                Alembic configuration (URL comes from settings)
   docker-compose.yml         local PostgreSQL + backend (+ `migrate` tool)
   render.yaml                Render Blueprint (infrastructure as code)
+  scripts/                   release tools: db_roles (runtime-role grants/audit), render_deploy
   serve.py                   launcher (applies event-loop policy, honors $PORT)
   requirements.txt / requirements-dev.txt
 ```
@@ -215,6 +223,8 @@ environment variables or a local `.env`.
 | `GITHUB_TOKEN`                | *(empty)*                                        | Optional GitHub PAT (higher rate limit) |
 | `GITHUB_API_URL`              | `https://api.github.com`                         | GitHub API base URL                  |
 | `GITHUB_TIMEOUT_SECONDS`      | `15`                                             | HTTP timeout for GitHub calls        |
+| `GITHUB_RETRIES`              | `2`                                              | Retries for 5xx, network errors and short `Retry-After` limits |
+| `GITHUB_MAX_RETRY_WAIT_SECONDS` | `60`                                           | Longest `Retry-After` a sync waits; longer fails the job |
 | `INGESTION_EVENTS_PER_PAGE`   | `30`                                             | Events fetched per request           |
 | `INGESTION_EVENTS_MAX_PAGES`  | `3`                                              | Max event pages per sync             |
 | `INGESTION_REPOS_PER_PAGE`    | `100`                                            | Repos fetched per request            |
@@ -303,11 +313,13 @@ The demo profile is only seeded once the schema is `current`.
 Rules:
 
 - Run `python -m alembic upgrade head` as a **separate step before** starting
-  the application, never from inside it. The URL comes from `DATABASE_URL`
-  (same normalization as the app).
+  the application, never from inside it, as the role that owns the tables.
+  The URL comes from `DATABASE_URL` (same normalization as the app); the
+  target is logged without its password. In production this is the release
+  workflow's job (see [Deploying to production](#deploying-to-production)).
 - Concurrent `alembic upgrade` runs are safe: `migrations/env.py` holds a
   PostgreSQL advisory lock for the whole migration, so a second run waits
-  and then finds nothing to do.
+  (at most 5 minutes, then fails) and then finds nothing to do.
 - Revisions `0001` (baseline) and `0002` (reconciliation) cannot be
   downgraded; `alembic downgrade` below them raises an error instead of
   dropping data.
@@ -316,7 +328,8 @@ Rules:
 
 Databases created before Alembic (by the old startup code) have tables but no
 `alembic_version`. Running `alembic upgrade head` on one fails on the first
-`CREATE TABLE` and changes nothing. Adopt it **once**, by hand:
+`CREATE TABLE` and changes nothing. Adopt it **once**, by hand, as the role
+that owns the tables:
 
 ```bash
 python -m alembic stamp 0001     # record the baseline without running it
@@ -329,36 +342,163 @@ nothing) if the database is not in a shape it recognises. Validate on a copy
 first (for Neon: a branch of the production database). Do not stamp a
 database whose shape you have not verified.
 
-## Deploying on Render
+**Production is different**: any application version older than the Alembic
+switch rebuilds the old schema shape on every start, so it must be unable to
+run DDL *before* `0002` is applied. Follow the cutover in
+[Deploying to production](#deploying-to-production), which adopts the
+database only after that guarantee is in place.
 
-`render.yaml` at the repo root is a Render Blueprint (infrastructure as code)
-for the web service. The database is hosted separately, because Render's free
-PostgreSQL expires 30 days after creation and is then deleted. To deploy:
+## Deploying to production
 
-1. Create/browse to your [Render dashboard](https://dashboard.render.com).
-2. **New + → New Blueprint**, connect your GitHub account if prompted.
-3. Pick the **Trace** repository. When prompted for `DATABASE_URL`, paste the
-   direct (non-pooled) connection string of a PostgreSQL database that does not
-   expire. The build command ends with `python -m alembic upgrade head`, so
-   each deploy migrates the database before the new instance starts; a failed
-   migration fails the deploy and the previous version keeps serving. An
-   existing pre-Alembic database must be [adopted](#adopting-an-existing-database)
-   once before the first such deploy.
-4. Click **Apply**. After the first build completes (a few minutes), the app
-   is live at the service URL shown by Render. `GET /livez` confirms the process
-   is up; `GET /health` confirms the database connection (503 if unavailable).
-5. Optional: add a GitHub Personal Access Token as the `GITHUB_TOKEN`
-   environment variable in the Render dashboard to raise the GitHub API rate
-   limit above the anonymous 60 requests/hour.
+Production uses **two database roles** and a release workflow that migrates
+before it deploys.
 
-Notes:
+| Role | Used by | Rights |
+|---|---|---|
+| owner (e.g. Neon's `neondb_owner`) | release workflow only (`alembic`, `scripts.db_roles`) | owns every table and sequence; the only role that can change the schema |
+| `trace_app` (runtime) | the Render web service (`DATABASE_URL`) | `SELECT/INSERT/UPDATE/DELETE` on the application tables, `SELECT` on `alembic_version`, `USAGE` on sequences; owns nothing, member of no role, no `CREATE` anywhere |
+
+The owner credential is **never** stored on Render: Render passes a service's
+environment variables to its build as well as to the running app, so a
+"build-only" secret is not possible there. Instead:
+
+```
+push to main
+  -> CI: lint, typecheck, tests
+  -> release job (GitHub environment "production", one run at a time):
+       scripts.release_guard                    # still the head of main?
+       scripts.db_roles audit --roles-only      # runtime role still restricted
+       alembic upgrade head && alembic check    # owner credential, this step only
+       scripts.db_roles grant && scripts.db_roles audit
+       scripts.render_deploy --commit $GITHUB_SHA --require-head main
+         -> still the head of main? (checked again right before triggering)
+         -> Render deploys exactly that commit; the commit Render reports
+            must match, then wait for "live"
+         -> GET /health must return schema_status "current"
+```
+
+Release order: workflow runs on `main` queue in push order and are never
+cancelled mid-release (other branches cancel superseded runs). On top of
+that, a release only proceeds while its commit is the head of `main` on
+GitHub, checked before migrating and again immediately before the Render
+deploy is triggered, so a stale run or a re-run of an old one fails without
+deploying older code. Temporary Render API failures (network errors, 429,
+5xx) are retried, honouring `Retry-After`; other errors fail the release.
+
+`render.yaml` sets `autoDeployTrigger: "off"`, so Render never deploys on its
+own, and its build no longer runs migrations. Any failed step stops the
+release: if the migration fails, it rolls back (one transaction) and nothing
+is deployed. A deploy started by hand from the Render dashboard before the
+migration is harmless: the new version starts read-only and reports
+`schema_status: outdated` (503) until the release job has migrated.
+
+Because the release job migrates *before* the new version replaces the old
+one, every migration must keep working with the previous application version
+(expand first, remove later). `tests/test_runtime_role.py` checks the current
+data paths as `trace_app`.
+
+### Configuration
+
+GitHub, **Settings → Environments → `production`**. **Required:** under
+*Deployment branches and tags*, choose *Selected branches and tags* and allow
+only `main`. The workflow's own `if:` cannot protect the secrets: a pull
+request from a branch of this repository runs that branch's copy of the
+workflow, which could add a job using `environment: production`; only this
+rule stops it receiving them. (Pull requests from forks never receive
+secrets.) A required reviewer is optional. The workflow's `GITHUB_TOKEN` is
+limited to `contents: read`.
+
+| Name | Kind | Value |
+|---|---|---|
+| `MIGRATION_DATABASE_URL` | secret | owner role, Neon **direct** (non-pooler) host, `sslmode=require` |
+| `RENDER_API_KEY` | secret | Render API key (prefer a deploy-only key) |
+| `RENDER_SERVICE_ID` | variable | `srv-...` of the web service |
+| `RENDER_SERVICE_URL` | variable | `https://<service>.onrender.com` |
+| `RUNTIME_DB_ROLE` | variable | `trace_app` |
+
+Render web service: `DATABASE_URL` = the `trace_app` connection string. Nothing
+else database-related.
+
+`scripts.db_roles` (run with `DATABASE_URL` set to the owner credential):
+
+- `grant` converges `trace_app` to exactly the rights above, including
+  default privileges so tables created by later migrations (run as the owner)
+  are usable at once, and removes write access to `alembic_version`.
+- `audit` only reads the catalogs and fails on any deviation: role attributes,
+  role memberships (inherited privileges), ownership of any object (including
+  the schema and database), `CREATE` on the schema or database (also through
+  `PUBLIC`), missing or extra table and sequence privileges, and default
+  privileges.
+
+### One-time cutover
+
+Do these in order. Steps 1-5 change nothing for users; the old version keeps
+running throughout.
+
+1. **Read-only checks** (as the owner): `SELECT version();`, table and sequence
+   owners (`pg_tables`, `pg_sequences`), role memberships (`pg_auth_members`).
+   Every table and sequence must be owned by the role in today's
+   `DATABASE_URL`; stop otherwise.
+2. **Create the runtime role** with SQL (roles created in the Neon console
+   are admin roles in `neon_superuser`; SQL-created roles are not):
+   ```sql
+   CREATE ROLE trace_app LOGIN PASSWORD '<generated>';
+   ```
+   then, with `DATABASE_URL` = owner and `RUNTIME_DB_ROLE=trace_app`:
+   `python -m scripts.db_roles audit --roles-only`. (`grant` needs
+   `alembic_version`, so it runs in step 7; until then grant the tables by
+   hand: `GRANT USAGE ON SCHEMA public TO trace_app; GRANT SELECT, INSERT,
+   UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO trace_app; GRANT USAGE,
+   SELECT ON ALL SEQUENCES IN SCHEMA public TO trace_app;`.)
+3. **Render dashboard**: set auto-deploy to **Off** now (do not rely on the
+   Blueprint sync of the merge commit), then set `DATABASE_URL` to `trace_app`
+   and manually deploy the commit that is live today (the old code).
+4. **Verify the old code under `trace_app`**: its logs show the old schema
+   bootstrap failing with `must be owner` and retrying, while pages, syncs
+   and sign-in work, and the catalog is unchanged. This deploy is the oldest
+   safe rollback target.
+5. **Fence the owner credential**: reset the owner's password in the Neon
+   console, then end any remaining owner sessions:
+   ```sql
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = '<owner>' AND pid <> pg_backend_pid();
+   ```
+   Every older Render deploy now carries a dead password.
+6. **GitHub**: create the `production` environment with the values above
+   (`MIGRATION_DATABASE_URL` with the new password).
+7. **Adopt**: with the owner credential, `python -m alembic stamp 0001` once.
+   Safe now: nothing that can run DDL holds owner rights.
+8. **Merge to `main`**. The release job runs `0002`, `grant`, `audit`, deploys
+   the commit and checks `/health`.
+9. **Verify**: `alembic current` shows `0002 (head)`, `alembic check` is clean,
+   `scripts.db_roles audit` passes, `/health` reports `schema_status:
+   "current"`.
+
+### Rollback
+
+- **Application**: Render dashboard → Events → roll back to a deploy made
+  after step 3. A rollback reuses that deploy's build and environment, so it
+  never runs migrations; every such deploy connects as `trace_app` and cannot
+  change the schema. Deploys from before step 3 carry the old owner password
+  and cannot connect at all (database pages fail; nothing is changed). Roll
+  forward with **Actions → CI → Run workflow** on `main`.
+- **Schema**: `0001` and `0002` are irreversible. Fix forward with a new
+  revision, or restore a Neon branch / point in time.
+- **Failed release**: a failed migration changed nothing; a failed deploy
+  leaves the previous version serving on the migrated schema. Fix, then re-run
+  the workflow (`upgrade head` is then a no-op).
+
+### Render notes
 
 - The launcher honors `$PORT`/`$HOST` (Render's defaults), and plain
-  `postgres://` database URLs (as provided by Render) are normalized to the
-  `postgresql+psycopg://` driver automatically.
+  `postgres://` database URLs are normalized to the `postgresql+psycopg://`
+  driver automatically.
+- `GET /livez` is the deploy health check (process up); `GET /health` also
+  checks the database and schema revision (503 if either is not ready).
 - Free Render services hibernate after ~15 minutes of inactivity; the first
   request after a wake-up is slower.
-- `autoDeploy: true` redeploys on every push to `main`.
+- Optional: add a GitHub Personal Access Token as `GITHUB_TOKEN` on the
+  Render service to raise the GitHub API rate limit above 60 requests/hour.
 
 ## Running the tests
 
@@ -598,8 +738,35 @@ Interactive docs: `GET /docs` (Swagger UI).
 
 **Limitations:**
 - The background worker is **in-process**; queued jobs are lost on process
-  restart. That is acceptable for local development — a durable broker
-  (Celery/Redis, SQS, etc.) is future work.
+  restart, and a job that was running stays `running` in `sync_jobs` (it is
+  never retried or marked failed). Start a new sync to recover. That is
+  acceptable for local development — a durable broker (Celery/Redis, SQS,
+  etc.) is future work and outside M1.
+- **Private repositories need the `repo` OAuth scope.** A sync the owner runs
+  with their own token reads `GET /user/repos` (owned repositories, public
+  and private) instead of `GET /users/{username}/repos` (public only), after
+  checking the token belongs to that account. TRACE requests no OAuth scope,
+  which GitHub limits to public data, so private repositories are not
+  returned until the OAuth app asks for `repo`. That scope also grants write
+  access (GitHub has no read-only private-repository scope for OAuth apps).
+  Private *events* follow the same scope.
+- **Each sync reads a bounded window**: at most
+  `INGESTION_REPOS_PER_PAGE × INGESTION_REPOS_MAX_PAGES` repositories and
+  `INGESTION_EVENTS_PER_PAGE × INGESTION_EVENTS_MAX_PAGES` events (GitHub's
+  own feed is capped at 300 events from the last 30 days). A sync that reaches
+  a limit is reported as truncated: `GET /sync/{id}` returns
+  `repositories_limit`, `events_limit`, `repositories_truncated` and
+  `events_truncated`, and profiles carry `sync_coverage` (`complete: false`).
+  The flags are derived from stored counts, so a developer with exactly the
+  limit is reported as possibly truncated. The SPA does not display them yet.
+- **Identity follows the GitHub account id.** A renamed account keeps its row.
+  When a username is reused by a different account, the stale row is renamed
+  to a `~former-<id>` placeholder (never a valid GitHub login), keeping its
+  data, sessions and token, until that account signs in or is synced again.
+- **Repositories are never pruned.** A repository deleted on GitHub stays in
+  the snapshot unless its name is reused. A transferred repository moves to
+  its new owner's profile when the new owner is synced in the same partition;
+  events keep their original actor.
 - No GitHub **webhooks** (pull-based sync only).
 - Rate limits are handled gracefully but there is no OAuth token refresh.
 - Domain inference is **deterministic and evidence-based**, not learned. It
