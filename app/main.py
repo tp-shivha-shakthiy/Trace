@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -120,6 +121,13 @@ def create_app(
     ``GitHubClient`` to stay fully offline.
     """
     settings = settings or get_settings()
+    # Render always sets RENDER=true. Its services are served over HTTPS, so
+    # cookies without Secure there mean SESSION_COOKIE_SECURE was not set.
+    if os.environ.get("RENDER") == "true" and not settings.session_cookie_secure:
+        logger.warning(
+            "running on Render without SESSION_COOKIE_SECURE=true: session and "
+            "OAuth state cookies are sent without the Secure flag"
+        )
 
     owns_engine = session_factory is None
     engine: AsyncEngine | None = None

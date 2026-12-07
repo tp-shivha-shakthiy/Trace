@@ -27,6 +27,24 @@ router = APIRouter(tags=["auth"])
 _STATE_COOKIE = "trace_oauth_state"
 
 
+def _cookie_policy(settings) -> dict:
+    """Attributes shared by every TRACE cookie (set and delete alike).
+
+    * ``HttpOnly``: page scripts never need either cookie.
+    * ``SameSite=Lax``: GitHub returns the browser to the callback with a
+      top-level GET from github.com; ``Strict`` would drop the OAuth state
+      cookie there and every sign-in would fail the state check.
+    * ``Secure`` from ``SESSION_COOKIE_SECURE``: true in production (HTTPS),
+      false by default so plain-HTTP local development keeps working.
+    """
+    return {
+        "httponly": True,
+        "samesite": "lax",
+        "secure": settings.session_cookie_secure,
+        "path": "/",
+    }
+
+
 _DEVELOPER_ROUTE_PREFIX = "/developers/"
 
 # GitHub login rules: 1-39 characters, ASCII letters/digits and single
@@ -100,7 +118,9 @@ async def logout(
     await db.commit()
 
     response = JSONResponse({"status": "logged_out"})
-    response.delete_cookie(sessions.SESSION_COOKIE, path="/")
+    response.delete_cookie(
+        sessions.SESSION_COOKIE, **_cookie_policy(request.app.state.settings)
+    )
     return response
 
 
@@ -120,7 +140,7 @@ async def github_login(request: Request) -> RedirectResponse:
     redirect_uri = str(request.base_url) + "auth/github/callback"
     authorize_url = oauth.build_authorize_url(settings, redirect_uri, state)
     response = RedirectResponse(authorize_url, status_code=302)
-    response.set_cookie(_STATE_COOKIE, state, samesite="lax", httponly=True)
+    response.set_cookie(_STATE_COOKIE, state, **_cookie_policy(settings))
     return response
 
 
@@ -189,14 +209,11 @@ async def github_callback(
         response = RedirectResponse(
             url=_landing_url(next_path, poll_job_id), status_code=303
         )
-    response.delete_cookie(_STATE_COOKIE)
+    response.delete_cookie(_STATE_COOKIE, **_cookie_policy(settings))
     response.set_cookie(
         sessions.SESSION_COOKIE,
         session_token,
         max_age=settings.session_max_age_days * 24 * 3600,
-        httponly=True,
-        samesite="lax",
-        secure=settings.session_cookie_secure,
-        path="/",
+        **_cookie_policy(settings),
     )
     return response

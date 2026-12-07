@@ -19,7 +19,10 @@ Steps:
    status, a different commit, no verifiable commit, or the timeout fails the
    release.
 4. Poll ``GET {service}/health`` until it returns 200 with
-   ``schema_status: current`` (a Free instance may need a cold start).
+   ``schema_status: current`` from the deployed build (a Free instance may
+   need a cold start). ``/health`` reports the deploy's commit (Render's
+   ``RENDER_GIT_COMMIT``); an answer naming another commit, or from a build
+   too old to report one, is the previous instance and is waited out.
 
 Network errors, HTTP 429 and HTTP 5xx are retried until each step's deadline
 (``Retry-After`` honoured); other 4xx responses fail at once. Retrying the
@@ -179,16 +182,45 @@ def wait_for_deploy(
         sleep(min(interval, max(deadline - clock(), 0)))
 
 
+def answered_by(body: dict, commit: str | None) -> bool:
+    """True if a ``/health`` body may come from the build of ``commit``.
+
+    A body without a ``commit`` key is from a build that predates the field,
+    i.e. not the one being released. ``null`` means the platform reported no
+    commit: accepted, with a warning, since it cannot be told apart. Render
+    may report an abbreviated SHA, so a prefix of ``commit`` matches.
+    """
+    if commit is None:
+        return True
+    if "commit" not in body:
+        return False
+    reported = body["commit"]
+    if reported is None:
+        print(
+            "warning: /health reports no commit (RENDER_GIT_COMMIT unset); "
+            "cannot confirm which build answered",
+            flush=True,
+        )
+        return True
+    reported = str(reported).strip().lower()
+    return len(reported) >= 7 and commit.startswith(reported)
+
+
 def wait_for_health(
     client: httpx.Client,
     service_url: str,
     *,
+    commit: str | None = None,
     timeout: float = HEALTH_TIMEOUT_SECONDS,
     interval: float = HEALTH_POLL_SECONDS,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
-    """Poll ``/health`` until it reports 200 and ``schema_status: current``."""
+    """Poll ``/health`` until it reports 200 and ``schema_status: current``.
+
+    With ``commit``, the answer must also come from that build (see
+    :func:`answered_by`); the previous instance may still answer for a while.
+    """
     url = service_url.rstrip("/") + "/health"
     deadline = clock() + timeout
     last = "no response"
@@ -200,6 +232,7 @@ def wait_for_health(
                 response.status_code == 200
                 and isinstance(body, dict)
                 and body.get("schema_status") == "current"
+                and answered_by(body, commit)
             ):
                 print(f"health: {body}", flush=True)
                 return body
@@ -248,7 +281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 api, service_id, deploy_id, commit, commit_verified=verified
             )
         with httpx.Client(timeout=60.0, follow_redirects=True) as web:
-            wait_for_health(web, service_url)
+            wait_for_health(web, service_url, commit=commit)
     except ReleaseError as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1

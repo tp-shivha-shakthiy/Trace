@@ -73,6 +73,29 @@ def test_render_service_has_only_the_runtime_database_url():
     assert "MIGRATION" not in _uncommented(RENDER_YAML)
 
 
+def test_render_marks_cookies_secure():
+    from app.config import Settings
+
+    (service,) = yaml.safe_load(RENDER_YAML)["services"]
+    values = {var["key"]: var.get("value") for var in service["envVars"]}
+    # A string, as Render stores it; the application parses it as true.
+    assert values["SESSION_COOKIE_SECURE"] == "true"
+    assert Settings(_env_file=None, session_cookie_secure="true").session_cookie_secure
+    # Render sets the deployed commit itself; a fixed value would lie.
+    assert "RENDER_GIT_COMMIT" not in values
+
+
+def test_cookie_and_commit_settings_are_documented():
+    env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    # Local development stays on plain HTTP.
+    assert re.search(r"^SESSION_COOKIE_SECURE=false$", env_example, re.M)
+    assert "SESSION_COOKIE_SECURE" in readme
+    assert "RENDER_GIT_COMMIT" in readme
+    # The old claim was wrong: an unmigrated deploy does not start read-only.
+    assert "starts read-only" not in readme
+
+
 # --- workflow: structure, permissions, ordering ------------------------------
 
 
@@ -457,6 +480,72 @@ def test_wait_for_health_times_out_on_outdated_schema():
             )
 
 
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [
+        ({"commit": SHA}, True),
+        ({"commit": SHA[:7]}, True),  # Render may report an abbreviated SHA
+        ({"commit": SHA.upper()}, True),
+        ({"commit": OTHER_SHA}, False),  # the previous deploy
+        ({"commit": SHA[:6]}, False),  # too short to identify anything
+        ({}, False),  # a build that predates the field: not this release
+        ({"commit": None}, True),  # platform reported none: cannot tell
+    ],
+)
+def test_answered_by(body, accepted):
+    assert render_deploy.answered_by(body, SHA) is accepted
+
+
+def test_answered_by_without_an_expected_commit_accepts_anything():
+    assert render_deploy.answered_by({}, None)
+
+
+def test_wait_for_health_waits_out_the_previous_instance():
+    clock = FakeClock()
+    current = {"status": "ok", "schema_status": "current"}
+    handler = _replay(
+        # The instance being replaced: healthy, but older code.
+        httpx.Response(200, json=current),
+        httpx.Response(200, json={**current, "commit": OTHER_SHA}),
+        httpx.Response(200, json={**current, "commit": SHA[:7]}),
+    )
+    with _client(handler, "https://trace.example") as web:
+        body = render_deploy.wait_for_health(
+            web, "https://trace.example", commit=SHA, sleep=clock.sleep, clock=clock
+        )
+    assert body["commit"] == SHA[:7]
+    assert len(handler.calls) == 3
+
+
+def test_wait_for_health_times_out_when_only_another_commit_answers():
+    clock = FakeClock()
+    handler = _replay(
+        httpx.Response(200, json={"schema_status": "current", "commit": OTHER_SHA})
+    )
+    with _client(handler, "https://trace.example") as web:
+        with pytest.raises(ReleaseError, match="not healthy"):
+            render_deploy.wait_for_health(
+                web,
+                "https://trace.example",
+                commit=SHA,
+                timeout=30,
+                sleep=clock.sleep,
+                clock=clock,
+            )
+
+
+def test_wait_for_health_accepts_an_unreported_commit_with_a_warning(capsys):
+    clock = FakeClock()
+    handler = _replay(
+        httpx.Response(200, json={"schema_status": "current", "commit": None})
+    )
+    with _client(handler, "https://trace.example") as web:
+        render_deploy.wait_for_health(
+            web, "https://trace.example", commit=SHA, sleep=clock.sleep, clock=clock
+        )
+    assert "cannot confirm which build answered" in capsys.readouterr().out
+
+
 # --- scripts/render_deploy.py: main -----------------------------------------
 
 
@@ -515,14 +604,16 @@ def test_main_checks_freshness_immediately_before_triggering(render_env):
 
     render_env.setattr(render_deploy, "render_client", lambda _key: _client(handler))
     render_env.setattr(
-        render_deploy, "wait_for_health", lambda *a, **k: order.append("health")
+        render_deploy,
+        "wait_for_health",
+        lambda *a, **k: order.append(f"health {k.get('commit')}"),
     )
     assert render_deploy.main(["--commit", SHA, "--require-head", "main"]) == 0
     assert order == [
         "guard",
         "POST /v1/services/srv-1/deploys",
         "GET /v1/services/srv-1/deploys/dep-1",
-        "health",
+        f"health {SHA}",
     ]
 
 

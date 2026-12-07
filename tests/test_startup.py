@@ -48,7 +48,9 @@ def _config() -> Config:
 
 
 def _settings(url: str) -> Settings:
-    return Settings(database_url=url, github_token=None, serve_spa=False)
+    return Settings(
+        database_url=url, github_token=None, serve_spa=False, render_git_commit=None
+    )
 
 
 # --- unit: revision classification and retry loop ---------------------------
@@ -114,6 +116,7 @@ async def test_startup_does_not_crash_when_database_unreachable():
         "database": "unavailable",
         "schema_status": "pending",
         "version": "0.3.0",
+        "commit": None,
     }
 
 
@@ -261,6 +264,7 @@ async def test_startup_on_empty_database_reports_missing_and_changes_nothing(
         "database": "ok",
         "schema_status": "missing",
         "version": "0.3.0",
+        "commit": None,
     }
     _assert_no_ddl(statements)
     assert alembic_commands_forbidden == []

@@ -1,9 +1,13 @@
 """Application configuration loaded from environment variables / .env."""
 
+import re
 from functools import lru_cache
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# A full or abbreviated Git commit SHA.
+_COMMIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 
 
 class Settings(BaseSettings):
@@ -21,6 +25,18 @@ class Settings(BaseSettings):
 
     app_name: str = "TRACE"
     app_version: str = "0.3.0"
+
+    # Commit this process was deployed from, reported by ``/health`` so the
+    # release can tell which build answered. Render sets ``RENDER_GIT_COMMIT``
+    # ("the commit SHA for a service or deploy") at build time and at runtime
+    # on every runtime. Unset or not a hex SHA (local runs, tests): ``None``.
+    render_git_commit: str | None = None
+
+    @field_validator("render_git_commit")
+    @classmethod
+    def _normalize_commit(cls, value: str | None) -> str | None:
+        commit = (value or "").strip().lower()
+        return commit if _COMMIT_SHA.fullmatch(commit) else None
 
     api_v1_prefix: str = "/api/v1"
 
@@ -57,7 +73,10 @@ class Settings(BaseSettings):
 
     # Application session cookie (issued on GitHub OAuth success).
     session_max_age_days: int = 30
-    # Set to True behind HTTPS so the session cookie is only sent over TLS.
+    # Secure flag for TRACE's cookies (session and OAuth state). Production is
+    # served over HTTPS and must set SESSION_COOKIE_SECURE=true (render.yaml
+    # does). The default stays False so plain-HTTP local development, where
+    # browsers drop Secure cookies, can still sign in.
     session_cookie_secure: bool = False
 
     # Ingestion bounds keep a single sync bounded and demo-friendly.

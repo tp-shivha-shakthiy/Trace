@@ -14,6 +14,9 @@ class HealthResponse(BaseModel):
     # or unrecognized (see app/schema_version.py).
     schema_status: str
     version: str
+    # Commit of the running deploy (Render's RENDER_GIT_COMMIT); null when
+    # the platform does not report one.
+    commit: str | None = None
 
 
 class SyncRequest(BaseModel):

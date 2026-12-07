@@ -48,3 +48,10 @@ services:
         sync: false
       - key: GITHUB_OAUTH_TOKEN_URL
         value: https://github.com/login/oauth/access_token
+      # Render serves the app over HTTPS only: mark the session and OAuth
+      # state cookies Secure. Required in production. A Blueprint sync may not
+      # add this to an existing service; set it in the dashboard as well.
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      # Render also sets RENDER_GIT_COMMIT for every deploy; /health reports
+      # it as "commit" and the release checks it. Do not set it by hand.

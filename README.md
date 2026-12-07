@@ -231,6 +231,8 @@ environment variables or a local `.env`.
 | `INGESTION_REPOS_MAX_PAGES`   | `2`                                              | Max repo pages per sync              |
 | `INGESTION_LANGUAGE_REPOS_LIMIT` | `10`                                          | Repos to enrich with language breakdown |
 | `SYNC_WORKER_CONCURRENCY`     | `2`                                              | Background worker task count         |
+| `SESSION_COOKIE_SECURE`       | `false`                                          | `Secure` flag on the session and OAuth state cookies; **must be `true` in production** (HTTPS). Keep `false` for local `http://` |
+| `RENDER_GIT_COMMIT`           | *(set by Render)*                                | Deployed commit, reported by `/health` as `commit`; never set by hand |
 
 Production/local credentials should be supplied via environment variables or
 the container environment; secrets are never committed to the repository.
@@ -308,7 +310,12 @@ revision in `migrations/versions/`:
 | `outdated` | an older, known revision | 503 |
 | `unrecognized` | a revision this code does not know (database is newer) | 503 |
 
-The demo profile is only seeded once the schema is `current`.
+The demo profile is only seeded once the schema is `current`. The revision
+is checked when the process starts (and retried every 15 s until it is
+`current`), not on every `/health` request, so `schema_status` describes the
+database as that process found it. `/health` also reports `commit`, the
+deployed Git commit (Render's `RENDER_GIT_COMMIT`; `null` elsewhere), so the
+release can tell the newly deployed build from the instance it replaces.
 
 Rules:
 
@@ -374,7 +381,7 @@ push to main
          -> still the head of main? (checked again right before triggering)
          -> Render deploys exactly that commit; the commit Render reports
             must match, then wait for "live"
-         -> GET /health must return schema_status "current"
+         -> GET /health must return schema_status "current" and this commit
 ```
 
 Release order: workflow runs on `main` queue in push order and are never
@@ -388,13 +395,30 @@ deploying older code. Temporary Render API failures (network errors, 429,
 `render.yaml` sets `autoDeployTrigger: "off"`, so Render never deploys on its
 own, and its build no longer runs migrations. Any failed step stops the
 release: if the migration fails, it rolls back (one transaction) and nothing
-is deployed. A deploy started by hand from the Render dashboard before the
-migration is harmless: the new version starts read-only and reports
-`schema_status: outdated` (503) until the release job has migrated.
+is deployed.
 
-Because the release job migrates *before* the new version replaces the old
-one, every migration must keep working with the previous application version
-(expand first, remove later). `tests/test_runtime_role.py` checks the current
+**Never deploy before the migration** (a manual deploy, a deploy hook or a
+dashboard rollback *forward* to an unmigrated commit). The application does
+not start read-only. Against a database at an older revision it:
+
+- keeps running: `/livez` returns 200, so Render keeps the instance and does
+  not restart it;
+- reports `/health` 503 with `schema_status: "outdated"` and logs the
+  mismatch every 15 s; it never migrates and does not seed the demo profile;
+- **starts the background worker and recovery sweep anyway**, and serves
+  every API route;
+- fails, with HTTP 500, every operation that reads or writes columns the
+  migration adds. For `0003` (new `sync_jobs` columns) that is: starting a
+  sync, viewing a developer profile or `/me/profile` (both read sync
+  coverage) and GitHub sign-in (the callback queues a sync after storing the
+  session, so the browser gets a 500 and no cookie). Routes that do not touch
+  those columns keep working. Nothing is written in the new shape, so no data
+  needs repair; re-run the release workflow to migrate and the errors stop.
+
+That is why the release job migrates first and only then deploys. Because the
+release job migrates *before* the new version replaces the old one, every
+migration must keep working with the previous application version (expand
+first, remove later). `tests/test_runtime_role.py` checks the current
 data paths as `trace_app`.
 
 ### Configuration
@@ -417,7 +441,10 @@ limited to `contents: read`.
 | `RUNTIME_DB_ROLE` | variable | `trace_app` |
 
 Render web service: `DATABASE_URL` = the `trace_app` connection string. Nothing
-else database-related.
+else database-related. Also `SESSION_COOKIE_SECURE=true` (in `render.yaml`;
+on a service not synced from the Blueprint, set it in the dashboard). At
+startup on Render (`RENDER=true`) the application logs a warning when it is
+missing. Render sets `RENDER_GIT_COMMIT` itself.
 
 `scripts.db_roles` (run with `DATABASE_URL` set to the owner credential):
 
@@ -494,7 +521,12 @@ running throughout.
   `postgres://` database URLs are normalized to the `postgresql+psycopg://`
   driver automatically.
 - `GET /livez` is the deploy health check (process up); `GET /health` also
-  checks the database and schema revision (503 if either is not ready).
+  checks the database and schema revision (503 if either is not ready) and
+  reports the deployed `commit`. The release waits until `/health` is 200,
+  `schema_status: "current"` and `commit` names the commit it deployed (an
+  abbreviated SHA counts). An answer without a `commit` field is the previous
+  build and is waited out; `commit: null` (Render did not set
+  `RENDER_GIT_COMMIT`) is accepted with a warning.
 - Free Render services hibernate after ~15 minutes of inactivity; the first
   request after a wake-up is slower.
 - Optional: add a GitHub Personal Access Token as `GITHUB_TOKEN` on the
