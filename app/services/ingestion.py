@@ -4,31 +4,45 @@ The pipeline is deliberately separated from the API layer so it can be
 triggered from anywhere (background worker, tests, manual scripts):
 
 1. ``GitHubActivityService`` fetches and normalizes a developer bundle.
-2. The developer row is upserted (key: ``username``).
-     3. Repositories are upserted (key: ``owner_id + github_id``), refreshing
-         metadata and attaching deterministic domain inference.
+2. The developer row is resolved by GitHub account id (so a renamed account
+   keeps its row and a reused username never merges two accounts; see
+   ``app.services.identity``).
+3. Repositories are upserted (key: ``owner_id + github_id``), refreshing
+   metadata and attaching deterministic domain inference. A repository whose
+   languages could not be fetched in this sync keeps its stored languages.
 4. Events are inserted with ``ON CONFLICT DO NOTHING`` (key:
-   ``(developer_id, provider, github_event_id)``), so re-ingesting the same
-   activity never duplicates rows.
+   ``(owner_id, developer_id, provider, github_event_id)``), so re-ingesting
+   the same activity never duplicates rows.
+
+Each batch is de-duplicated first (offset pagination can return an item on
+two pages), and rows are written in a stable order.
 
 All statements run inside a single transaction, so a sync is atomic.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.github import GitHubClient
 from app.models import Developer, GithubEvent, Repository
 from app.normalizers import DeveloperBundle, NormalizedEvent, NormalizedRepo
+from app.services import identity
 from app.services.domains import DomainInference, KeywordDomainInference
 from app.services.github_activity import GitHubActivityService
 
+# ``developer_id`` is refreshed too: a repository belongs to the account that
+# currently lists it as owner (both repo endpoints return owned repositories
+# only), so a transferred repository moves to its new owner's profile on that
+# owner's next sync. Events are not re-attributed: an event records what its
+# actor did and keeps its ``developer_id``.
 _REPO_UPDATE_KEYS = frozenset(
     {
+        "developer_id",
         "name",
         "full_name",
         "description",
@@ -62,6 +76,27 @@ class IngestionResult:
     events_fetched: int
     events_persisted: int
     events_duplicates: int
+    # A page limit stopped the fetch while GitHub may hold more items: the
+    # stored snapshot must not be treated as the developer's complete data.
+    repositories_truncated: bool = False
+    events_truncated: bool = False
+
+
+def _unique_repos(repos: list[NormalizedRepo]) -> list[NormalizedRepo]:
+    """One entry per GitHub repository id, sorted for a stable lock order."""
+    by_id: dict[int, NormalizedRepo] = {}
+    for repo in repos:
+        by_id.setdefault(repo.github_id, repo)
+    return [by_id[github_id] for github_id in sorted(by_id)]
+
+
+def _unique_events(events: list[NormalizedEvent]) -> list[NormalizedEvent]:
+    """One entry per GitHub event id; events without an id are dropped."""
+    by_id: dict[str, NormalizedEvent] = {}
+    for event in events:
+        if event.github_event_id:
+            by_id.setdefault(event.github_event_id, event)
+    return [by_id[event_id] for event_id in sorted(by_id)]
 
 
 def _repo_domains(repo: NormalizedRepo, inference: DomainInference) -> list[str]:
@@ -167,20 +202,21 @@ class IngestionService:
         self, bundle: DeveloperBundle, *, owner_id: int | None = None
     ) -> IngestionResult:
         """Store an already fetched bundle in a single transaction."""
+        repositories = _unique_repos(bundle.repositories)
+        events = _unique_events(bundle.events)
         async with self._session_factory() as session:
             async with session.begin():
                 developer_id = await self._upsert_developer(session, bundle)
                 storage_owner_id = owner_id if owner_id is not None else developer_id
                 repository_ids = await self._upsert_repositories(
-                    session, bundle.repositories, developer_id, storage_owner_id
+                    session, repositories, developer_id, storage_owner_id
                 )
                 repository_privacy = {
-                    repo.full_name: repo.is_private
-                    for repo in bundle.repositories
+                    repo.full_name: repo.is_private for repo in repositories
                 }
                 persisted, total = await self._insert_events(
                     session,
-                    bundle.events,
+                    events,
                     developer_id,
                     storage_owner_id,
                     repository_ids,
@@ -189,10 +225,12 @@ class IngestionService:
         return IngestionResult(
             developer_id=developer_id,
             username=bundle.user.username,
-            repositories_synced=len(bundle.repositories),
+            repositories_synced=len(repositories),
             events_fetched=total,
             events_persisted=persisted,
             events_duplicates=total - persisted,
+            repositories_truncated=bundle.repositories_truncated,
+            events_truncated=bundle.events_truncated,
         )
 
     async def _upsert_developer(
@@ -212,12 +250,42 @@ class IngestionService:
             "following": user.following,
             "public_repos": user.public_repos,
         }
+        if identity.is_known_github_id(user.github_id):
+            # Same rule as OAuth sign-in: the account id owns the row; a
+            # username now held by another account is parked, never merged.
+            developer_id = await identity.claim_username(
+                session, github_id=user.github_id, username=user.username
+            )
+            if developer_id is not None:
+                await session.execute(
+                    update(Developer)
+                    .where(Developer.id == developer_id)
+                    .values(**values)
+                )
+                return developer_id
+            stmt = (
+                pg_insert(Developer)
+                .values(**values)
+                .on_conflict_do_update(
+                    index_elements=[Developer.github_id],
+                    set_={k: v for k, v in values.items() if k != "github_id"},
+                )
+                .returning(Developer.id)
+            )
+            return (await session.execute(stmt)).scalar_one()
+        # No account id in the payload: fall back to the username key, and
+        # never overwrite a stored account id with an unknown one.
+        values["github_id"] = None
         stmt = (
             pg_insert(Developer)
             .values(**values)
             .on_conflict_do_update(
                 index_elements=[Developer.username],
-                set_={k: v for k, v in values.items() if k != "username"},
+                set_={
+                    k: v
+                    for k, v in values.items()
+                    if k not in ("username", "github_id")
+                },
             )
             .returning(Developer.id)
         )
@@ -232,14 +300,16 @@ class IngestionService:
         owner_id: int | None,
     ) -> dict[str, int]:
         """Upsert repo rows, returning a ``full_name -> repository_id`` map."""
+        if not repos:
+            return {}
+        repos = await self._with_stored_languages(session, repos, owner_id)
+        await self._release_reused_names(session, repos, owner_id)
         rows = [
             _repo_values(
                 repo, developer_id, owner_id, _repo_domains(repo, self._domains)
             )
             for repo in repos
         ]
-        if not rows:
-            return {}
         stmt = (
             pg_insert(Repository)
             .values(rows)
@@ -254,6 +324,74 @@ class IngestionService:
         )
         result = await session.execute(stmt)
         return {full_name: repo_id for full_name, repo_id in result.all()}
+
+    async def _with_stored_languages(
+        self,
+        session: AsyncSession,
+        repos: list[NormalizedRepo],
+        owner_id: int | None,
+    ) -> list[NormalizedRepo]:
+        """Fill languages that were not fetched this sync from stored rows.
+
+        A failed (or skipped) languages call must not erase what an earlier
+        sync stored, nor the domains inferred from it.
+        """
+        unknown = [repo.github_id for repo in repos if repo.languages is None]
+        stored: dict[int, dict] = {}
+        if unknown:
+            result = await session.execute(
+                select(Repository.github_id, Repository.languages).where(
+                    Repository.owner_id == owner_id,
+                    Repository.github_id.in_(unknown),
+                )
+            )
+            stored = {github_id: languages for github_id, languages in result}
+        return [
+            repo
+            if repo.languages is not None
+            else replace(repo, languages=stored.get(repo.github_id) or {})
+            for repo in repos
+        ]
+
+    async def _release_reused_names(
+        self,
+        session: AsyncSession,
+        repos: list[NormalizedRepo],
+        owner_id: int | None,
+    ) -> None:
+        """Free stored ``full_name`` values that now name another repository.
+
+        GitHub names are unique at any moment, but a repository can be renamed
+        and its old name reused (or deleted and recreated). A stored row still
+        holding the name would violate ``(owner_id, full_name)`` uniqueness
+        and fail every later sync. Rows still in this sync are given a
+        temporary name the upsert then overwrites; rows GitHub no longer
+        lists are removed, keeping their events with no repository link.
+        """
+        incoming = {repo.full_name: repo.github_id for repo in repos}
+        incoming_ids = set(incoming.values())
+        result = await session.execute(
+            select(Repository.id, Repository.github_id, Repository.full_name).where(
+                Repository.owner_id == owner_id,
+                Repository.full_name.in_(list(incoming)),
+            )
+        )
+        stale = [row for row in result if incoming[row.full_name] != row.github_id]
+        renamed = [row.id for row in stale if row.github_id in incoming_ids]
+        gone = [row.id for row in stale if row.github_id not in incoming_ids]
+        if renamed:
+            await session.execute(
+                update(Repository)
+                .where(Repository.id.in_(renamed))
+                .values(full_name=func.concat("trace-renaming/", Repository.id))
+            )
+        if gone:
+            await session.execute(
+                update(GithubEvent)
+                .where(GithubEvent.repository_id.in_(gone))
+                .values(repository_id=None)
+            )
+            await session.execute(delete(Repository).where(Repository.id.in_(gone)))
 
     async def _insert_events(
         self,

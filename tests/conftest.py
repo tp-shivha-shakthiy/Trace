@@ -111,8 +111,14 @@ def make_github_handler(
     languages: dict | None = None,
     unavailable_paths: set[str] | None = None,
     username: str = USERNAME,
+    private_repos: list[dict] | None = None,
 ):
-    """Build an ``httpx.MockTransport`` handler serving canned GitHub data."""
+    """Build an ``httpx.MockTransport`` handler serving canned GitHub data.
+
+    Like GitHub, ``/users/{username}/repos`` lists public repositories only;
+    ``/user`` and ``/user/repos`` (owned repositories, public and
+    ``private_repos``) answer only authenticated requests.
+    """
     user = user if user is not None else make_user(username)
     repos = repos if repos is not None else [
         make_repo(i, username) for i in range(3)
@@ -122,6 +128,7 @@ def make_github_handler(
     ]
     languages = languages if languages is not None else {"Python": 1000, "HTML": 200}
     unavailable = unavailable_paths or set()
+    private = private_repos or []
 
     def _paginate(items: list[dict], request: httpx.Request) -> list[dict]:
         page = int(request.url.params.get("page", "1"))
@@ -142,6 +149,14 @@ def make_github_handler(
             return httpx.Response(200, json=user)
         if path == f"/users/{username}/repos":
             return httpx.Response(200, json=_paginate(repos, request))
+        if path in ("/user", "/user/repos"):
+            if not request.headers.get("Authorization"):
+                return httpx.Response(
+                    401, json={"message": "Requires authentication"}
+                )
+            if path == "/user":
+                return httpx.Response(200, json=user)
+            return httpx.Response(200, json=_paginate(repos + private, request))
         if path == f"/users/{username}/events":
             return httpx.Response(200, json=_paginate(events, request))
         if path.startswith(f"/repos/{username}/") and path.endswith("/languages"):

@@ -49,7 +49,11 @@ class NormalizedRepo:
     default_branch: str | None
     language: str | None
     topics: list[str]
-    languages: dict[str, int]
+    # Per-language byte counts. ``None`` means "not fetched in this sync"
+    # (not enriched, or the languages call failed), which is different from
+    # ``{}`` (GitHub reported no languages). Ingestion keeps the stored value
+    # for ``None`` instead of erasing it.
+    languages: dict[str, int] | None
     is_fork: bool
     is_private: bool
     stargazers_count: int
@@ -78,6 +82,9 @@ class DeveloperBundle:
     user: NormalizedUser
     repositories: list[NormalizedRepo] = field(default_factory=list)
     events: list[NormalizedEvent] = field(default_factory=list)
+    # True when a page limit stopped the fetch while GitHub may hold more.
+    repositories_truncated: bool = False
+    events_truncated: bool = False
 
 
 # GitHub event type -> TRACE unified event type. Events not listed here keep a
@@ -151,11 +158,11 @@ def normalize_user(raw: dict[str, Any]) -> NormalizedUser:
     )
 
 
-def _repo_languages(raw: dict[str, Any]) -> dict[str, int]:
+def _repo_languages(raw: dict[str, Any]) -> dict[str, int] | None:
     languages = raw.get("languages")
     if isinstance(languages, dict):
         return {str(k): int(v) for k, v in languages.items()}
-    return {}
+    return None
 
 
 def normalize_repo(raw: dict[str, Any]) -> NormalizedRepo:

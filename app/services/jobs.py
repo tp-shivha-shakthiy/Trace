@@ -130,11 +130,7 @@ class IngestionJobWorker:
             return
         await self._mark_running(job_id)
 
-        token = (
-            await self._developer_token(job.developer_username)
-            if job.use_token
-            else None
-        )
+        token = await self._owner_token(job.owner_id) if job.use_token else None
         service = IngestionService(
             self._github,
             self._session_factory,
@@ -179,22 +175,30 @@ class IngestionJobWorker:
                 )
             await session.commit()
         logger.info(
-            "job %s succeeded: %d repos, %d events (+%d dup skipped)",
+            "job %s succeeded: %d repos, %d events (+%d dup skipped)%s",
             job_id,
             result.repositories_synced,
             result.events_persisted,
             result.events_duplicates,
+            " [truncated: page limit reached]"
+            if result.repositories_truncated or result.events_truncated
+            else "",
         )
 
-    async def _developer_token(self, username: str) -> str | None:
-        """Return the developer's stored OAuth token, if they connected it."""
+    async def _owner_token(self, owner_id: int | None) -> str | None:
+        """Return the requesting owner's stored OAuth token, if any.
+
+        Token-backed jobs are only created by the account owner for their own
+        username, so the token is read from the owner's row (by id, which
+        never moves between GitHub accounts, unlike a username). Ingestion
+        then checks the token's account matches the synced username.
+        """
+        if owner_id is None:
+            return None
         async with self._session_factory() as session:
-            token = await session.scalar(
-                select(Developer.github_token).where(
-                    Developer.username == username
-                )
+            return await session.scalar(
+                select(Developer.github_token).where(Developer.id == owner_id)
             )
-        return token
 
     async def _mark_running(self, job_id: str) -> None:
         async with self._session_factory() as session:

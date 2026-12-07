@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from app.errors import GitHubApiError
 from app.github import GitHubClient
 from app.normalizers import (
     DeveloperBundle,
@@ -32,7 +33,19 @@ class GitHubActivityService:
     ) -> DeveloperBundle:
         """Fetch user, repositories (with language breakdown) and events."""
         user_raw = await self._github.get_user(username, token=token)
-        repos_raw = await self._github.get_user_repos(username, token=token)
+        if token:
+            # /user/repos lists the *token's* account, so first prove that
+            # account is the one being synced; otherwise another account's
+            # repositories would be stored under this developer.
+            token_user = await self._github.get_authenticated_user(token=token)
+            if token_user.get("id") != user_raw.get("id"):
+                raise GitHubApiError(
+                    f"OAuth token does not belong to GitHub account {username}"
+                )
+            repos_raw = await self._github.get_authenticated_user_repos(token=token)
+        else:
+            repos_raw = await self._github.get_user_repos(username)
+        # Authenticated as the same account, this feed includes private events.
         events_raw = await self._github.get_user_events(username, token=token)
 
         languages_by_repo = await self._fetch_languages(repos_raw, token=token)
@@ -45,7 +58,13 @@ class GitHubActivityService:
             normalize_event(event) for event in events_raw
         ]
 
-        return DeveloperBundle(user=user, repositories=repositories, events=events)
+        return DeveloperBundle(
+            user=user,
+            repositories=repositories,
+            events=events,
+            repositories_truncated=getattr(repos_raw, "truncated", False),
+            events_truncated=getattr(events_raw, "truncated", False),
+        )
 
     async def _fetch_languages(
         self, repos_raw: list[dict], *, token: str | None = None
@@ -71,16 +90,19 @@ class GitHubActivityService:
             ),
             return_exceptions=True,
         )
+        # Failed lookups are left out, so those repos keep ``languages=None``
+        # ("unknown this sync") rather than looking language-less.
         return {
-            name: (result if isinstance(result, dict) else {})
+            name: result
             for name, result in zip(full_names, results, strict=True)
+            if isinstance(result, dict)
         }
 
     def _attach_languages(
         self, repo: NormalizedRepo, languages_by_repo: dict[str, dict[str, int]]
     ) -> NormalizedRepo:
         languages = languages_by_repo.get(repo.full_name)
-        if not languages:
+        if languages is None:
             return repo
         sorted_languages = dict(
             sorted(languages.items(), key=lambda kv: kv[1], reverse=True)
