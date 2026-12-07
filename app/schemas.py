@@ -39,6 +39,12 @@ class SyncJobResponse(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    # Most items one sync reads (per_page * max_pages). A succeeded job that
+    # reached a limit is truncated: GitHub may hold more than was stored.
+    repositories_limit: int | None = None
+    events_limit: int | None = None
+    repositories_truncated: bool = False
+    events_truncated: bool = False
 
 
 class DomainAggregateResponse(BaseModel):
@@ -118,6 +124,19 @@ class DeveloperIntelligenceResponse(BaseModel):
     domains: list[DomainIntelligenceResponse] = Field(default_factory=list)
 
 
+class SyncCoverageResponse(BaseModel):
+    """How much of GitHub the newest successful sync behind a profile read."""
+
+    # False when a sync limit was reached: the profile is a partial view.
+    complete: bool
+    repositories_truncated: bool
+    events_truncated: bool
+    repositories_limit: int
+    events_limit: int
+    job_id: str
+    synced_at: datetime | None
+
+
 class DeveloperProfileResponse(BaseModel):
     username: str
     name: str | None
@@ -139,6 +158,8 @@ class DeveloperProfileResponse(BaseModel):
     repositories: list[RepositorySummaryResponse]
     recent_activity: list[RecentActivityResponse]
     intelligence: DeveloperIntelligenceResponse | None = None
+    # None when no successful sync stands behind the data (e.g. the demo).
+    sync_coverage: SyncCoverageResponse | None = None
 
 
 class MeResponse(BaseModel):

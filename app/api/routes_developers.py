@@ -1,6 +1,6 @@
 """Developer profile endpoints backed by persisted ingestion data."""
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_current_developer, get_db, get_optional_current_developer
@@ -10,6 +10,7 @@ from app.schemas import (
     DeveloperProfileResponse,
 )
 from app.services import profiles
+from app.services.sync_coverage import IngestionLimits
 
 router = APIRouter(tags=["developers"])
 
@@ -29,11 +30,17 @@ async def list_developers(
 )
 async def get_developer(
     username: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current: Developer | None = Depends(get_optional_current_developer),
 ) -> dict:
     """Return a developer's aggregated profile from PostgreSQL."""
-    return await profiles.get_developer_profile(db, username, current)
+    return await profiles.get_developer_profile(
+        db,
+        username,
+        current,
+        limits=IngestionLimits.from_settings(request.app.state.settings),
+    )
 
 
 @router.delete(

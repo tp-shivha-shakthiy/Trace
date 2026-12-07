@@ -35,6 +35,7 @@ from app.services.domains import (
     RepositoryDomainEvidence,
     aggregate_repository_domains,
 )
+from app.services.sync_coverage import IngestionLimits, latest_coverage
 
 RECENT_EVENTS_LIMIT = 10
 TOP_REPOSITORIES_LIMIT = 20
@@ -90,6 +91,7 @@ async def get_developer_profile(
     session: AsyncSession,
     username: str,
     viewer: Developer | None = None,
+    limits: IngestionLimits | None = None,
 ) -> dict:
     """Build a demo profile or the caller's private fetched profile."""
     developer = await session.scalar(
@@ -106,6 +108,7 @@ async def get_developer_profile(
             is_owner=False,
             owner_id=developer.id,
             is_fetched=False,
+            limits=limits,
         )
     if viewer is None:
         raise DeveloperNotFoundError(username)
@@ -130,11 +133,14 @@ async def get_developer_profile(
         is_owner=developer.id == viewer.id,
         owner_id=viewer.id,
         is_fetched=True,
+        limits=limits,
     )
 
 
 async def get_my_profile(
-    session: AsyncSession, developer: Developer
+    session: AsyncSession,
+    developer: Developer,
+    limits: IngestionLimits | None = None,
 ) -> dict:
     """Build the full owner profile for the *authenticated* developer.
 
@@ -148,6 +154,7 @@ async def get_my_profile(
         is_owner=True,
         owner_id=developer.id,
         is_fetched=False,
+        limits=limits,
     )
 
 
@@ -159,6 +166,7 @@ async def _assemble_profile(
     is_owner: bool,
     owner_id: int | None,
     is_fetched: bool,
+    limits: IngestionLimits | None = None,
 ) -> dict:
     """Assemble a profile from either the full or public data subset."""
     repo_query = select(Repository).where(
@@ -296,6 +304,16 @@ async def _assemble_profile(
         "is_fetched": is_fetched,
         "is_demo": developer.is_demo,
         "intelligence": intelligence.to_dict(),
+        "sync_coverage": (
+            await latest_coverage(
+                session,
+                developer_id=developer.id,
+                owner_id=owner_id,
+                limits=limits or IngestionLimits.from_settings(),
+            )
+            if owner_id is not None
+            else None
+        ),
         "summary": {
             "total_repositories": len(repo_by_id),
             "total_events": total_events,

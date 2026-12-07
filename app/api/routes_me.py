@@ -10,13 +10,14 @@ GitHub OAuth success). Ownership is derived from the session, never from
 client-supplied developer ids or usernames.
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_current_developer, get_db
 from app.models import Developer
 from app.schemas import DeveloperProfileResponse, MeResponse
 from app.services import profiles
+from app.services.sync_coverage import IngestionLimits
 
 router = APIRouter(tags=["me"])
 
@@ -39,8 +40,13 @@ async def me(
     response_model=DeveloperProfileResponse,
 )
 async def my_profile(
+    request: Request,
     current: Developer = Depends(get_current_developer),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Return the authenticated owner's full profile (public + private)."""
-    return await profiles.get_my_profile(db, current)
+    return await profiles.get_my_profile(
+        db,
+        current,
+        limits=IngestionLimits.from_settings(request.app.state.settings),
+    )

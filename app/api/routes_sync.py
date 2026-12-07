@@ -4,7 +4,7 @@
 ``GET  /sync/{id}``  - query job status (queued -> running -> succeeded/failed)
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.schemas import (
 )
 from app.services.demo import DEMO_USERNAME
 from app.services.jobs import IngestionJobWorker
+from app.services.sync_coverage import IngestionLimits, job_coverage
 
 router = APIRouter(tags=["sync"])
 
@@ -73,6 +74,7 @@ async def create_sync(
 @router.get("/sync/{job_id}", response_model=SyncJobResponse)
 async def get_sync_job(
     job_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     worker: IngestionJobWorker = Depends(get_worker),
     current: Developer | None = Depends(get_optional_current_developer),
@@ -96,4 +98,7 @@ async def get_sync_job(
         created_at=job.created_at,
         started_at=job.started_at,
         finished_at=job.finished_at,
+        **job_coverage(
+            job, IngestionLimits.from_settings(request.app.state.settings)
+        ),
     )
