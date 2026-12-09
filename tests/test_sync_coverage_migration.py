@@ -75,9 +75,13 @@ def _jobs(engine) -> list[tuple]:
 
 
 def test_fresh_database_reaches_0003_with_nullable_boolean_columns(engine):
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), "0003")
 
     assert _revision(engine) == "0003"
+    assert _columns(engine) == {name: ("boolean", "YES", None) for name in COLUMNS}
+    # The ORM is the head schema: 0003's database continues to a head with
+    # no drift, and later revisions leave these columns as 0003 made them.
+    command.upgrade(_config(), "head")
     assert _columns(engine) == {name: ("boolean", "YES", None) for name in COLUMNS}
     command.check(_config())  # ORM and migrations agree: no drift
 
@@ -87,7 +91,7 @@ def test_existing_0002_database_upgrades_without_backfilling(engine):
     _seed_jobs(engine)
     before = _jobs_without_new_columns(engine)
 
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), "0003")
 
     assert _revision(engine) == "0003"
     assert _jobs_without_new_columns(engine) == before  # data preserved
@@ -96,6 +100,8 @@ def test_existing_0002_database_upgrades_without_backfilling(engine):
         ("job-failed", None, None),
         ("job-ok", None, None),
     ]
+    command.upgrade(_config(), "head")
+    assert _jobs_without_new_columns(engine) == before  # still preserved
     command.check(_config())
 
 
@@ -111,18 +117,17 @@ def _jobs_without_new_columns(engine) -> list[tuple]:
 
 
 def test_rerunning_0003_on_an_adopted_database_is_harmless(engine):
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), "0003")
     _seed_jobs(engine)
     with engine.begin() as conn:
         conn.execute(
             text(
-                "UPDATE sync_jobs SET repositories_truncated = true "
-                "WHERE id = 'job-ok'"
+                "UPDATE sync_jobs SET repositories_truncated = true WHERE id = 'job-ok'"
             )
         )
 
     command.stamp(_config(), "0002")
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), "0003")
 
     assert _revision(engine) == "0003"
     assert _jobs(engine)[1][-2:] == (True, None)  # recorded values untouched
@@ -146,7 +151,7 @@ def test_conflicting_existing_column_is_refused_and_nothing_changes(
     columns_before = _columns(engine)
 
     with pytest.raises(CommandError, match="0003 refused"):
-        command.upgrade(_config(), "head")
+        command.upgrade(_config(), "0003")
 
     assert _revision(engine) == "0002"
     # One transaction: repositories_truncated was not added either.
@@ -155,7 +160,7 @@ def test_conflicting_existing_column_is_refused_and_nothing_changes(
 
 
 def test_downgrade_from_0003_is_refused_and_data_kept(engine):
-    command.upgrade(_config(), "head")
+    command.upgrade(_config(), "0003")
     _seed_jobs(engine)
     before = _jobs(engine)
 
@@ -180,11 +185,11 @@ def test_0003_sets_a_lock_timeout(engine):
     try:
         blocker.execute(text("LOCK TABLE sync_jobs IN ACCESS SHARE MODE"))
         with pytest.raises(Exception, match="lock timeout"):
-            command.upgrade(_config(), "head")
+            command.upgrade(_config(), "0003")
     finally:
         transaction.rollback()
         blocker.close()
 
     assert _revision(engine) == "0002"
-    command.upgrade(_config(), "head")  # succeeds once the lock is released
+    command.upgrade(_config(), "0003")  # succeeds once the lock is released
     assert _revision(engine) == "0003"

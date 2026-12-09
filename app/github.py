@@ -156,6 +156,26 @@ class GitHubClient:
             except ValueError as exc:
                 raise GitHubApiError(f"{path} returned invalid JSON") from exc
 
+    async def send(
+        self,
+        path: str,
+        *,
+        token: str,
+        params: dict[str, Any] | None = None,
+        accept: str | None = None,
+    ) -> httpx.Response:
+        """One GET with the given token; the raw response, status untouched.
+
+        Used by deep (M1.5) ingestion, which reads the rate-limit headers of
+        every response and decides itself how to treat limits and errors.
+        Network errors are raised as ``httpx.HTTPError`` (no retry here: the
+        caller's rate controller paces every attempt).
+        """
+        headers = {"Authorization": f"Bearer {token}"}
+        if accept:
+            headers["Accept"] = accept
+        return await self._client.request("GET", path, params=params, headers=headers)
+
     async def _paginated(
         self,
         path: str,

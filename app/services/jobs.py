@@ -28,6 +28,20 @@ by the database rather than by the queue:
 
 Jobs are not retried automatically after they fail; GitHub calls inside a
 sync are retried by ``GitHubClient``.
+
+**Deep (M1.5) jobs** (``kind = 'deep'``) use the same table and lifecycle,
+plus pause and resume:
+
+* a deep job is created only after a succeeded, token-backed profile sync of
+  the requester's own account, and only when ``deep_sync_enabled``; a
+  partial unique index allows one queued or running deep job per owner;
+* the worker runs it in **slices** shorter than the job timeout. A slice
+  that uses up its time re-queues the job at once (``paused_reason =
+  'time_slice'``); a rate-limit pause re-queues it with ``not_before`` set
+  to when GitHub's budget allows work again;
+* a queued job is claimed only once ``not_before`` has passed, and the
+  recovery sweep re-enqueues it then. Every unit of deep work is committed on
+  its own, so a resumed slice continues from the stored data.
 """
 
 from __future__ import annotations
@@ -35,14 +49,28 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import Settings
 from app.errors import GitHubError
 from app.github import GitHubClient
-from app.models import Developer, FetchedDeveloper, SyncJob
+from app.models import (
+    JOB_KIND_DEEP,
+    JOB_KIND_PROFILE,
+    Developer,
+    FetchedDeveloper,
+    SyncJob,
+)
+from app.services.deep.rate_budget import BudgetPolicy, BudgetRegistry
+from app.services.deep.service import (
+    OUTCOME_COMPLETED,
+    OUTCOME_PAUSED,
+    DeepSyncService,
+)
 from app.services.domains import DomainInference
 from app.services.ingestion import IngestionService
 
@@ -56,6 +84,15 @@ JOB_FAILED = "failed"
 INTERRUPTED_MESSAGE = (
     "interrupted: the worker stopped or crashed before the sync finished"
 )
+PAUSED_TIME_SLICE = "time_slice"
+# A deep slice leaves this share of the job timeout unused, so it always ends
+# (and re-queues) well before the timeout or the stale-job sweep fires.
+DEEP_SLICE_TIMEOUT_SHARE = 0.8
+ACTIVE_DEEP_WHERE = text("kind = 'deep' AND status IN ('queued', 'running')")
+
+
+def _claimable():
+    return or_(SyncJob.not_before.is_(None), SyncJob.not_before <= func.now())
 
 
 class IngestionJobWorker:
@@ -73,6 +110,8 @@ class IngestionJobWorker:
         recovery_interval_seconds: float = 60.0,
         stale_grace_seconds: float = 60.0,
         queued_min_age_seconds: float = 10.0,
+        settings: Settings | None = None,
+        deep_service: DeepSyncService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._github = github
@@ -89,6 +128,13 @@ class IngestionJobWorker:
         self._held: set[str] = set()
         # Job ids this process has claimed and is running.
         self._active: set[str] = set()
+        self._settings = settings or Settings()
+        self._deep = deep_service or DeepSyncService(
+            github,
+            session_factory,
+            self._settings,
+            BudgetRegistry(BudgetPolicy.from_settings(self._settings)),
+        )
 
     async def start(self) -> None:
         if self._tasks:
@@ -172,6 +218,7 @@ class IngestionJobWorker:
                     .where(
                         SyncJob.status == JOB_QUEUED,
                         SyncJob.created_at < func.now() - self._queued_min_age,
+                        _claimable(),
                     )
                     .order_by(SyncJob.created_at)
                 )
@@ -219,7 +266,11 @@ class IngestionJobWorker:
         async with self._session_factory() as session:
             job = await session.scalar(
                 update(SyncJob)
-                .where(SyncJob.id == job_id, SyncJob.status == JOB_QUEUED)
+                .where(
+                    SyncJob.id == job_id,
+                    SyncJob.status == JOB_QUEUED,
+                    _claimable(),
+                )
                 .values(status=JOB_RUNNING, started_at=func.now())
                 .returning(SyncJob)
             )
@@ -243,6 +294,9 @@ class IngestionJobWorker:
         self._active.discard(job_id)
 
     async def _run_claimed(self, job: SyncJob) -> None:
+        if job.kind == JOB_KIND_DEEP:
+            await self._run_deep(job)
+            return
         job_id = job.id
         token = await self._owner_token(job.owner_id) if job.use_token else None
         service = IngestionService(
@@ -299,7 +353,12 @@ class IngestionJobWorker:
                         constraint="uq_fetched_developers_owner_target"
                     )
                 )
+            deep_job_id = await self._maybe_create_deep_job(
+                session, stored, result.developer_id
+            )
             await session.commit()
+        if deep_job_id is not None:
+            await self._enqueue(deep_job_id)
         logger.info(
             "job %s succeeded: %d repos, %d events (+%d dup skipped)%s",
             job_id,
@@ -310,6 +369,118 @@ class IngestionJobWorker:
             if result.repositories_truncated or result.events_truncated
             else "",
         )
+
+    async def _maybe_create_deep_job(
+        self, session: AsyncSession, profile_job: SyncJob, developer_id: int
+    ) -> str | None:
+        """Queue a deep job after a token-backed sync of the owner's account.
+
+        Only when deep sync is enabled, the profile job ran with the owner's
+        token, and the synced developer is the owner (deep sync reads the
+        owner's own repositories only). The partial unique index keeps at
+        most one deep job queued or running per owner.
+        """
+        if not (
+            self._settings.deep_sync_enabled
+            and profile_job.use_token
+            and profile_job.kind == JOB_KIND_PROFILE
+            and profile_job.owner_id is not None
+            and profile_job.owner_id == developer_id
+        ):
+            return None
+        return await session.scalar(
+            pg_insert(SyncJob)
+            .values(
+                id=str(uuid4()),
+                kind=JOB_KIND_DEEP,
+                developer_username=profile_job.developer_username,
+                developer_id=developer_id,
+                owner_id=profile_job.owner_id,
+                use_token=True,
+                status=JOB_QUEUED,
+                events_fetched=0,
+                events_persisted=0,
+                events_duplicates=0,
+                repositories_synced=0,
+                budget_postponements=0,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[SyncJob.owner_id], index_where=ACTIVE_DEEP_WHERE
+            )
+            .returning(SyncJob.id)
+        )
+
+    async def _run_deep(self, job: SyncJob) -> None:
+        job_id = job.id
+        token = await self._owner_token(job.owner_id)
+        if not token or job.owner_id is None or job.owner_id != job.developer_id:
+            await self._mark_failed(
+                job_id, "deep sync needs the account owner's GitHub token"
+            )
+            return
+        slice_seconds = min(
+            self._settings.deep_time_slice_seconds,
+            self._job_timeout * DEEP_SLICE_TIMEOUT_SHARE,
+        )
+        try:
+            outcome = await asyncio.wait_for(
+                self._deep.run(job_id, token, slice_seconds=slice_seconds),
+                timeout=self._job_timeout,
+            )
+        except TimeoutError:
+            await self._mark_failed(
+                job_id, f"timed out after {self._job_timeout:.0f}s"
+            )
+            return
+        except GitHubError as exc:
+            await self._mark_failed(job_id, str(exc))
+            return
+        except Exception as exc:
+            logger.exception("deep ingestion failed for job %s", job_id)
+            await self._mark_failed(job_id, f"internal error: {type(exc).__name__}")
+            return
+
+        async with self._session_factory() as session:
+            if outcome.status == OUTCOME_COMPLETED:
+                values = {
+                    "status": JOB_SUCCEEDED,
+                    "finished_at": func.now(),
+                    "deep_incomplete": outcome.incomplete,
+                    "not_before": None,
+                }
+            elif outcome.status == OUTCOME_PAUSED and outcome.pause is not None:
+                pause = outcome.pause
+                values = {
+                    "status": JOB_QUEUED,
+                    "started_at": None,
+                    "not_before": pause.resume_datetime,
+                    "paused_reason": pause.reason,
+                    "budget_postponements": SyncJob.budget_postponements + 1,
+                    "rate_limit_limit": pause.limit,
+                    "rate_limit_remaining": pause.remaining,
+                    "rate_limit_reset_at": pause.reset_datetime,
+                }
+            else:  # time slice used up: continue at once
+                values = {
+                    "status": JOB_QUEUED,
+                    "started_at": None,
+                    "not_before": func.now(),
+                    "paused_reason": PAUSED_TIME_SLICE,
+                }
+            updated = await session.execute(
+                update(SyncJob)
+                .where(SyncJob.id == job_id, SyncJob.status == JOB_RUNNING)
+                .values(**values)
+            )
+            await session.commit()
+        if updated.rowcount == 0:
+            logger.warning("deep job %s finished but is no longer running", job_id)
+            return
+        logger.info("deep job %s: %s", job_id, outcome.status)
+        if outcome.status != OUTCOME_COMPLETED and values.get("paused_reason") == (
+            PAUSED_TIME_SLICE
+        ):
+            await self._enqueue(job_id)
 
     async def _owner_token(self, owner_id: int | None) -> str | None:
         """Return the requesting owner's stored OAuth token, if any.

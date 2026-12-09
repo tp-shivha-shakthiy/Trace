@@ -32,9 +32,19 @@ APP_TABLES = {
     "repositories",
     "sync_jobs",
     "github_events",
+    # M1.5 deep ingestion (0005)
+    "repository_sync_state",
+    "commits",
+    "ingestion_coverage_intervals",
+    "repository_storage_usage",
+    # M1.5.2 changed files (0006)
+    "commit_files",
 }
 
+HEAD = "0006"
+
 PRIMARY_KEYS = {table: ["id"] for table in APP_TABLES}
+PRIMARY_KEYS["repository_storage_usage"] = ["repository_id", "owner_id"]
 
 # (table, name) -> columns. Must be real UNIQUE constraints, not bare indexes.
 UNIQUE_CONSTRAINTS = {
@@ -46,12 +56,28 @@ UNIQUE_CONSTRAINTS = {
         "developer_id",
     ],
     ("repositories", "uq_repositories_owner_github_id"): ["owner_id", "github_id"],
-    ("repositories", "uq_repositories_owner_full_name"): ["owner_id", "full_name"],
     ("github_events", "uq_github_event_identity"): [
         "owner_id",
         "developer_id",
         "provider",
         "github_event_id",
+    ],
+    ("repositories", "uq_repositories_id_owner"): ["id", "owner_id"],
+    ("repository_sync_state", "uq_repository_sync_state_repository"): [
+        "owner_id",
+        "repository_id",
+    ],
+    ("commits", "uq_commits_repository_sha"): ["owner_id", "repository_id", "sha"],
+    ("commits", "uq_commits_id_owner"): ["id", "owner_id"],
+    ("commits", "uq_commits_id_owner_repository"): [
+        "id",
+        "owner_id",
+        "repository_id",
+    ],
+    ("commit_files", "uq_commit_files_commit_path"): [
+        "owner_id",
+        "commit_id",
+        "path_md5",
     ],
 }
 
@@ -62,12 +88,50 @@ INDEXES = {
     ("fetched_developers", "ix_fetched_developers_owner_id"): (["owner_id"], False),
     ("repositories", "ix_repositories_developer_id"): (["developer_id"], False),
     ("repositories", "ix_repositories_owner_id"): (["owner_id"], False),
+    # Replaces the full-table uq_repositories_owner_full_name (revision 0004).
+    ("repositories", "uq_repositories_owner_current_full_name"): (
+        ["owner_id", "full_name"],
+        True,
+    ),
     ("sync_jobs", "ix_sync_jobs_developer_username"): (["developer_username"], False),
     ("github_events", "ix_github_events_developer_occurred"): (
         ["developer_id", "occurred_at"],
         False,
     ),
     ("github_events", "ix_github_events_owner_id"): (["owner_id"], False),
+    ("sync_jobs", "uq_sync_jobs_one_active_deep_per_owner"): (["owner_id"], True),
+    ("commits", "ix_commits_owner_developer_committed"): (
+        ["owner_id", "developer_id", "committed_at"],
+        False,
+    ),
+    ("commits", "ix_commits_repository_committed"): (
+        ["repository_id", "committed_at"],
+        False,
+    ),
+    ("commits", "ix_commits_detail_pending"): (
+        ["owner_id", "repository_id", "committed_at"],
+        False,
+    ),
+    ("commits", "ix_commits_files_pending"): (
+        ["owner_id", "repository_id", "committed_at"],
+        False,
+    ),
+    ("ingestion_coverage_intervals", "ix_ingestion_coverage_intervals_lookup"): (
+        ["owner_id", "repository_id", "stream", "range_start"],
+        False,
+    ),
+    ("commit_files", "ix_commit_files_repository"): (
+        ["owner_id", "repository_id"],
+        False,
+    ),
+}
+
+# Partial indexes: name -> predicate fragment that must appear in indexdef.
+PARTIAL_INDEXES = {
+    "uq_repositories_owner_current_full_name": "name_superseded_at IS NULL",
+    "uq_sync_jobs_one_active_deep_per_owner": "kind)::text = 'deep'",
+    "ix_commits_detail_pending": "detail_status)::text = 'pending'",
+    "ix_commits_files_pending": "files_status)::text = 'pending'",
 }
 
 # (table, name) -> (column, referred table, ON DELETE). Exactly one per column:
@@ -121,6 +185,71 @@ FOREIGN_KEYS = {
     ),
 }
 
+# M1.5 tables: (table, name) -> (columns, referred table, referred columns,
+# ON DELETE). Ownership travels with every repository reference.
+_JOB_FKS = {
+    "repository_sync_state": [
+        "selection_job_id",
+        "run_job_id",
+        "last_pass_job_id",
+        "file_budget_exhausted_job_id",
+    ],
+    "commits": ["files_status_job_id", "first_seen_job_id", "last_seen_job_id"],
+    "ingestion_coverage_intervals": ["job_id"],
+    "commit_files": ["first_seen_job_id"],
+}
+DEEP_FOREIGN_KEYS = {
+    **{
+        (table, f"fk_{table}_repository_owner"): (
+            ["repository_id", "owner_id"],
+            "repositories",
+            ["id", "owner_id"],
+            "CASCADE",
+        )
+        for table in (
+            "repository_sync_state",
+            "commits",
+            "ingestion_coverage_intervals",
+            "repository_storage_usage",
+            "commit_files",
+        )
+    },
+    **{
+        (table, f"{table}_owner_id_fkey"): (
+            ["owner_id"],
+            "developers",
+            ["id"],
+            "CASCADE",
+        )
+        for table in (
+            "repository_sync_state",
+            "commits",
+            "ingestion_coverage_intervals",
+            "repository_storage_usage",
+            "commit_files",
+        )
+    },
+    # A file row's owner and repository are its commit's.
+    ("commit_files", "fk_commit_files_commit"): (
+        ["commit_id", "owner_id", "repository_id"],
+        "commits",
+        ["id", "owner_id", "repository_id"],
+        "CASCADE",
+    ),
+    ("commits", "commits_developer_id_fkey"): (
+        ["developer_id"],
+        "developers",
+        ["id"],
+        "CASCADE",
+    ),
+    **{
+        (table, f"{table}_{column}_fkey"): ([column], "sync_jobs", ["id"], "SET NULL")
+        for table, columns in _JOB_FKS.items()
+        for column in columns
+    },
+}
+DEEP_TABLES = {table for table, _ in DEEP_FOREIGN_KEYS}
+
 # Every server-side default in the schema. Booleans, counters, provider and
 # status are Python-side defaults in the ORM and must have none.
 SERVER_DEFAULTS = {
@@ -135,8 +264,28 @@ SERVER_DEFAULTS = {
     ("repositories", "created_at"): "now()",
     ("repositories", "updated_at"): "now()",
     ("sync_jobs", "created_at"): "now()",
+    # Kept for the M1 release's inserts during migrate-before-deploy.
+    ("sync_jobs", "kind"): "'profile'::character varying",
+    ("sync_jobs", "budget_postponements"): "0",
     ("github_events", "id"): "nextval('github_events_id_seq'::regclass)",
     ("github_events", "received_at"): "now()",
+    ("repository_sync_state", "id"): (
+        "nextval('repository_sync_state_id_seq'::regclass)"
+    ),
+    ("repository_sync_state", "created_at"): "now()",
+    ("repository_sync_state", "updated_at"): "now()",
+    ("commits", "id"): "nextval('commits_id_seq'::regclass)",
+    ("commits", "first_seen_at"): "now()",
+    ("ingestion_coverage_intervals", "id"): (
+        "nextval('ingestion_coverage_intervals_id_seq'::regclass)"
+    ),
+    ("ingestion_coverage_intervals", "recorded_at"): "now()",
+    ("repository_storage_usage", "updated_at"): "now()",
+    # Kept for the previous release's inserts during migrate-before-deploy.
+    ("repository_sync_state", "run_file_rows_used"): "0",
+    ("repository_storage_usage", "commit_files_rows"): "0",
+    ("commit_files", "id"): "nextval('commit_files_id_seq'::regclass)",
+    ("commit_files", "first_seen_at"): "now()",
 }
 
 
@@ -168,9 +317,9 @@ def _app_tables(engine) -> set[str]:
     return set(inspect(engine).get_table_names()) - {"alembic_version"}
 
 
-def test_upgrade_head_creates_all_six_tables(engine):
+def test_upgrade_head_creates_all_tables(engine):
     assert _app_tables(engine) == APP_TABLES
-    assert _current_revision(engine) == "0003"
+    assert _current_revision(engine) == HEAD
 
 
 def test_columns_match_orm_models(engine):
@@ -190,9 +339,7 @@ def test_columns_match_orm_models(engine):
 
 def test_primary_keys(engine):
     insp = inspect(engine)
-    actual = {
-        t: insp.get_pk_constraint(t)["constrained_columns"] for t in APP_TABLES
-    }
+    actual = {t: insp.get_pk_constraint(t)["constrained_columns"] for t in APP_TABLES}
     assert actual == PRIMARY_KEYS
 
 
@@ -220,7 +367,7 @@ def test_indexes(engine):
 def test_foreign_keys(engine):
     insp = inspect(engine)
     actual = {}
-    for t in APP_TABLES:
+    for t in APP_TABLES - DEEP_TABLES:
         for fk in insp.get_foreign_keys(t):
             assert fk["referred_columns"] == ["id"]
             (column,) = fk["constrained_columns"]
@@ -230,6 +377,36 @@ def test_foreign_keys(engine):
                 fk["options"].get("ondelete"),
             )
     assert actual == FOREIGN_KEYS
+
+
+def test_deep_foreign_keys_carry_ownership(engine):
+    insp = inspect(engine)
+    actual = {
+        (t, fk["name"]): (
+            fk["constrained_columns"],
+            fk["referred_table"],
+            fk["referred_columns"],
+            fk["options"].get("ondelete"),
+        )
+        for t in DEEP_TABLES
+        for fk in insp.get_foreign_keys(t)
+    }
+    assert actual == DEEP_FOREIGN_KEYS
+
+
+def test_partial_index_predicates(engine):
+    with engine.connect() as conn:
+        definitions = dict(
+            conn.execute(
+                text(
+                    "SELECT indexname, indexdef FROM pg_indexes "
+                    "WHERE schemaname = current_schema()"
+                )
+            ).all()
+        )
+    for name, predicate in PARTIAL_INDEXES.items():
+        assert "WHERE" in definitions[name], name
+        assert predicate in definitions[name], (name, definitions[name])
 
 
 def test_server_defaults(engine):
@@ -273,7 +450,8 @@ def test_downgrade_below_baseline_is_refused(
         with pytest.raises(CommandError, match=r"0001 \(baseline\) is irreversible"):
             command.downgrade(_config(), "base")
 
-        assert _app_tables(engine) == APP_TABLES
+        # At the baseline: exactly the M1 tables (the deep tables are 0005's).
+        assert _app_tables(engine) == APP_TABLES - DEEP_TABLES
         assert _current_revision(engine) == "0001"
         with engine.connect() as conn:
             usernames = conn.execute(text("SELECT username FROM developers"))
@@ -290,7 +468,7 @@ def test_downgrade_from_head_is_refused(engine):
         command.downgrade(_config(), "base")
 
     assert _app_tables(engine) == APP_TABLES
-    assert _current_revision(engine) == "0003"
+    assert _current_revision(engine) == HEAD
     with engine.connect() as conn:
         usernames = conn.execute(text("SELECT username FROM developers")).scalars()
         assert list(usernames) == ["keepme"]
@@ -301,7 +479,7 @@ def test_database_usable_after_refused_downgrade(engine):
         command.downgrade(_config(), "base")
 
     command.upgrade(_config(), "head")  # no-op at head
-    assert _current_revision(engine) == "0003"
+    assert _current_revision(engine) == HEAD
 
     event_sql = text(
         "INSERT INTO github_events (developer_id, owner_id, provider, "

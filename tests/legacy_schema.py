@@ -13,9 +13,11 @@ value is that it reproduces the historical behaviour unchanged.
 
 from __future__ import annotations
 
-from app.models import Base
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+# The models as this initializer knew them, not the current app.models.
+from tests.legacy_models import Base
 
 # ``(table, column_name, column_ddl)`` applied idempotently to existing tables.
 _ADDITIVE_COLUMNS: tuple[tuple[str, str, str], ...] = (
@@ -36,10 +38,7 @@ async def build_legacy_schema(engine: AsyncEngine) -> None:
         await conn.run_sync(Base.metadata.create_all)
         for table, column, ddl in _ADDITIVE_COLUMNS:
             await conn.execute(
-                text(
-                    f"ALTER TABLE {table} "
-                    f"ADD COLUMN IF NOT EXISTS {column} {ddl}"
-                )
+                text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
             )
         await conn.execute(
             text(

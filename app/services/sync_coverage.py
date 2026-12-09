@@ -23,7 +23,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.models import Developer, SyncJob
+from app.models import JOB_KIND_PROFILE, Developer, SyncJob
 
 JOB_SUCCEEDED = "succeeded"
 
@@ -60,13 +60,17 @@ def job_coverage(job: SyncJob, limits: IngestionLimits) -> dict:
 
 
 def _jobs_for(developer: Developer, owner_id: int):
-    """Jobs one owner ran for one developer.
+    """Profile jobs one owner ran for one developer.
+
+    Deep (M1.5) jobs are excluded: they do not refresh the profile snapshot,
+    so they must never become its "latest attempt".
 
     ``developer_id`` is only set when a job succeeds, so jobs that never got
     that far are matched by the requested username (GitHub logins are
     case-insensitive).
     """
     return select(SyncJob).where(
+        SyncJob.kind == JOB_KIND_PROFILE,
         SyncJob.owner_id == owner_id,
         or_(
             SyncJob.developer_id == developer.id,

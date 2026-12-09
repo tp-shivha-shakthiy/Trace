@@ -144,6 +144,9 @@ def create_app(
         language_repos_limit=settings.ingestion_language_repos_limit,
         job_timeout_seconds=settings.sync_job_timeout_seconds,
         recovery_interval_seconds=settings.sync_job_recovery_interval_seconds,
+        # The app's own settings (injected or loaded once above), never a
+        # second, independent Settings() read from the environment.
+        settings=settings,
     )
 
     @asynccontextmanager

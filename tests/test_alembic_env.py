@@ -76,7 +76,10 @@ def test_alembic_config_loads():
     assert Path(script.dir) == REPO_ROOT / "migrations"
     assert Path(script.versions) == REPO_ROOT / "migrations" / "versions"
     # A single linear history rooted at the baseline.
-    assert script.get_heads() == ["0003"]
+    assert script.get_heads() == ["0006"]
+    assert script.get_revision("0006").down_revision == "0005"
+    assert script.get_revision("0005").down_revision == "0004"
+    assert script.get_revision("0004").down_revision == "0003"
     assert script.get_revision("0003").down_revision == "0002"
     assert script.get_revision("0002").down_revision == "0001"
     assert script.get_revision("0001").down_revision is None
