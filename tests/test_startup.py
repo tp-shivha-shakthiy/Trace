@@ -59,19 +59,19 @@ def _settings(url: str) -> Settings:
 def test_classify_revision_states():
     script = load_script_directory()
     head = tuple(script.get_heads())
-    assert head == ("0006",)
+    assert head == ("0007",)
 
     assert classify((), script).state is SchemaState.MISSING
-    assert classify(("0006",), script).state is SchemaState.CURRENT
+    assert classify(("0007",), script).state is SchemaState.CURRENT
     assert classify(("0003",), script).state is SchemaState.OUTDATED
     assert classify(("0002",), script).state is SchemaState.OUTDATED
     assert classify(("0001",), script).state is SchemaState.OUTDATED
     assert classify(("feedfacecafe",), script).state is SchemaState.UNRECOGNIZED
 
     outdated = classify(("0001",), script)
-    assert outdated.current == ("0001",) and outdated.expected == ("0006",)
+    assert outdated.current == ("0001",) and outdated.expected == ("0007",)
     assert outdated.describe() == (
-        "schema outdated (database: 0001; application: 0006)"
+        "schema outdated (database: 0001; application: 0007)"
     )
 
 
@@ -292,7 +292,7 @@ async def test_startup_on_outdated_schema_is_degraded_and_not_seeded(
             health = await client.get("/health")
 
     assert version.state is SchemaState.OUTDATED
-    assert (version.current, version.expected) == (("0001",), ("0006",))
+    assert (version.current, version.expected) == (("0001",), ("0007",))
     assert health.status_code == 503
     assert health.json()["schema_status"] == "outdated"
     _assert_no_ddl(statements)

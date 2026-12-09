@@ -251,7 +251,7 @@ def test_grant_gives_exact_privileges_and_audit_passes(two_role_db, point_settin
 
     # The version table is readable, never writable, by the runtime role.
     assert _execute(db.runtime_url, "SELECT version_num FROM alembic_version") == [
-        ("0006",)
+        ("0007",)
     ]
     assert (
         _sqlstate(db.runtime_url, "UPDATE alembic_version SET version_num = 'x'")
@@ -431,7 +431,7 @@ def test_column_level_grants_are_detected_and_removed_by_grant(
         == INSUFFICIENT_PRIVILEGE
     )
     assert _execute(db.admin_url, "SELECT version_num FROM alembic_version") == [
-        ("0006",)
+        ("0007",)
     ]
 
 
@@ -588,7 +588,7 @@ async def test_legacy_initializer_cannot_change_schema_as_runtime_role(
 
     await asyncio.to_thread(adopt)
     before = _catalog(db.admin_url)
-    assert before["version"] == [("0006",)]
+    assert before["version"] == [("0007",)]
 
     # The previous release's startup, exactly: one transaction, retried.
     for _ in range(2):
@@ -617,7 +617,7 @@ def test_runtime_role_cannot_migrate_or_run_ddl(
     db = two_role_db
     _migrate(point_settings_at, db.owner_url, "0003")
     # The M1 release's grant tool required only the M1 tables; the current
-    # one also requires the 0005 and 0006 tables, which do not exist at 0003.
+    # one also requires the 0005-0007 tables, which do not exist at 0003.
     monkeypatch.setattr(
         db_roles, "app_tables", lambda: tuple(sorted(LegacyBase.metadata.tables))
     )
@@ -631,7 +631,7 @@ def test_runtime_role_cannot_migrate_or_run_ddl(
     assert _execute(db.admin_url, "SELECT version_num FROM alembic_version") == [
         ("0003",)
     ]
-    # Nothing of 0004-0006 was applied (one transaction, refused as a whole).
+    # Nothing of 0004-0007 was applied (one transaction, refused as a whole).
     assert _execute(
         db.admin_url,
         "SELECT count(*) FROM information_schema.columns "

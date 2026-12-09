@@ -13,6 +13,9 @@ M1.5 deep ingestion (revision 0005), each row in one owner's partition:
 * ``commits``                       - commit metadata (no patches, no emails)
 * ``commit_files``                  - changed-file metadata of a commit (no
                                       patches, no file contents)
+* ``pull_requests``                 - pull requests of a selected repository
+* ``pull_request_heads``            - every head SHA a pull request was seen at
+* ``pull_request_reviews``          - review metadata (reviewer, state, time)
 * ``ingestion_coverage_intervals``  - what was listed, excluded or unavailable
 * ``repository_storage_usage``      - cumulative row counters per repository
 
@@ -239,9 +242,7 @@ class SyncJob(Base):
             "uq_sync_jobs_one_active_deep_per_owner",
             "owner_id",
             unique=True,
-            postgresql_where=text(
-                "kind = 'deep' AND status IN ('queued', 'running')"
-            ),
+            postgresql_where=text("kind = 'deep' AND status IN ('queued', 'running')"),
         ),
         CheckConstraint("kind IN ('profile', 'deep')", name="ck_sync_jobs_kind"),
     )
@@ -271,9 +272,7 @@ class SyncJob(Base):
     # Exact pagination result of a succeeded sync: True when a page limit
     # stopped the fetch while GitHub may hold more. NULL = unknown (job not
     # succeeded, or recorded before revision 0003).
-    repositories_truncated: Mapped[bool | None] = mapped_column(
-        Boolean, nullable=True
-    )
+    repositories_truncated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     events_truncated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     # --- revision 0004: deep (M1.5) jobs, pause and resume ------------------
@@ -310,14 +309,15 @@ class SyncJob(Base):
     repos_truncated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # Cumulative over all slices of a deep job.
     commits_discovered: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    commit_details_fetched: Mapped[int | None] = mapped_column(
-        Integer, nullable=True
-    )
+    commit_details_fetched: Mapped[int | None] = mapped_column(Integer, nullable=True)
     commit_details_unavailable: Mapped[int | None] = mapped_column(
         Integer, nullable=True
     )
     # Changed-file rows stored by the job (revision 0006).
     commit_files_stored: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Pull requests stored or refreshed, and reviews stored (revision 0007).
+    pulls_ingested: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pull_reviews_stored: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # True when a succeeded deep job left work undone (cap, unavailable data,
     # pending details); NULL until the job succeeds.
     deep_incomplete: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
@@ -359,6 +359,7 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+
 
 # --- M1.5 deep ingestion (revision 0005) -------------------------------------
 
@@ -414,6 +415,13 @@ class RepositorySyncState(Base, TimestampMixin):
             "run_file_rows_used >= 0",
             name="ck_repository_sync_state_run_file_budget",
         ),
+        CheckConstraint(
+            "pulls_status IN ('never', 'ok', 'not_found', 'forbidden', 'error')",
+            name="ck_repository_sync_state_pulls_status",
+        ),
+        CheckConstraint(
+            "run_pulls_used >= 0", name="ck_repository_sync_state_run_pulls_budget"
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -465,9 +473,7 @@ class RepositorySyncState(Base, TimestampMixin):
     # The run (job) whose budget run_commits_used counts. A different job
     # starts a fresh budget; a resumed slice of the same job continues it.
     run_job_id: Mapped[str | None] = mapped_column(_job_fk(), nullable=True)
-    run_commits_used: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0
-    )
+    run_commits_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Changed-file rows stored for this repository by run_job_id (architecture
     # §7.1: at most deep_file_rows_per_repo_run per repository per run), and
     # the last run that ran out of it (revision 0006). The file checkpoint is
@@ -480,6 +486,28 @@ class RepositorySyncState(Base, TimestampMixin):
     )
     file_budget_exhausted_job_id: Mapped[str | None] = mapped_column(
         _job_fk(), nullable=True
+    )
+
+    # Pull-request stream (revision 0007). Listed newest-updated first down
+    # to pulls_cursor_updated_at (the newest stored updated_at after the last
+    # complete listing; the active window's start before the first). The
+    # checkpoint is the data: an interrupted listing starts over from the
+    # top, and pull requests already stored unchanged are skipped (and do
+    # not count against the run's budget). pulls_listed_job_id: the job whose
+    # listing ended (completely, or at the budget: pulls_listing_complete).
+    pulls_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="never", server_default=text("'never'")
+    )
+    pulls_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pulls_cursor_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    pulls_listed_job_id: Mapped[str | None] = mapped_column(_job_fk(), nullable=True)
+    pulls_listing_complete: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Pull requests stored or refreshed for this repository by run_job_id
+    # (architecture decision 5: at most deep_pulls_per_repo_run per run).
+    run_pulls_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
     )
 
     # Outcome of the last pass (architecture §9.1 pass_complete).
@@ -520,8 +548,12 @@ class Commit(Base):
             "id", "owner_id", "repository_id", name="uq_commits_id_owner_repository"
         ),
         _repository_fk("commits"),
-        Index("ix_commits_owner_developer_committed", "owner_id", "developer_id",
-              "committed_at"),
+        Index(
+            "ix_commits_owner_developer_committed",
+            "owner_id",
+            "developer_id",
+            "committed_at",
+        ),
         Index("ix_commits_repository_committed", "repository_id", "committed_at"),
         # The detail backlog (architecture §7.2), newest first.
         Index(
@@ -600,9 +632,7 @@ class Commit(Base):
     author_github_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     author_login: Mapped[str | None] = mapped_column(String(39), nullable=True)
     author_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    committer_github_id: Mapped[int | None] = mapped_column(
-        BigInteger, nullable=True
-    )
+    committer_github_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     committer_login: Mapped[str | None] = mapped_column(String(39), nullable=True)
     committer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Git-supplied dates (can be set freely by the author): provenance only.
@@ -727,6 +757,194 @@ class CommitFile(Base):
     )
 
 
+BODY_STORED = "stored"
+BODY_EMPTY = "empty"
+BODY_TRUNCATED = "truncated"
+BODY_OTHER_AUTHOR = "not_stored_other_author"
+
+REVIEWS_PENDING = "pending"
+REVIEWS_COMPLETE = "complete"
+REVIEWS_UNAVAILABLE = "unavailable"
+
+
+class PullRequest(Base):
+    """One pull request of a selected repository, in one owner's partition.
+
+    The current metadata as GitHub last listed it (refreshed only when its
+    ``updated_at`` changes). The description is stored only for pull
+    requests the developer authored (architecture §8); other authors' text
+    is never kept. Earlier head SHAs are kept in ``pull_request_heads``.
+    """
+
+    __tablename__ = "pull_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id", "repository_id", "number", name="uq_pull_requests_number"
+        ),
+        # Target of the heads' and reviews' (pull_request_id, owner_id,
+        # repository_id) keys, and of future PR file rows.
+        UniqueConstraint(
+            "id",
+            "owner_id",
+            "repository_id",
+            name="uq_pull_requests_id_owner_repository",
+        ),
+        _repository_fk("pull_requests"),
+        CheckConstraint("number > 0", name="ck_pull_requests_number"),
+        CheckConstraint("state IN ('open', 'closed')", name="ck_pull_requests_state"),
+        CheckConstraint(
+            "body_status IN ('stored', 'empty', 'truncated', "
+            "'not_stored_other_author')",
+            name="ck_pull_requests_body_status",
+        ),
+        # The description is kept for the developer's own pull requests only.
+        CheckConstraint(
+            "(body IS NOT NULL) = (body_status IN ('stored', 'truncated')) "
+            "AND (developer_authored = (body_status <> 'not_stored_other_author'))",
+            name="ck_pull_requests_body_owner",
+        ),
+        CheckConstraint(
+            "reviews_status IN ('pending', 'complete', 'unavailable')",
+            name="ck_pull_requests_reviews_status",
+        ),
+        Index(
+            "ix_pull_requests_reviews_pending",
+            "owner_id",
+            "repository_id",
+            "gh_updated_at",
+            postgresql_where=text("reviews_status = 'pending'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("developers.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    github_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    author_github_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    author_login: Mapped[str | None] = mapped_column(String(39), nullable=True)
+    developer_authored: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # GitHub's state: open or closed (a merged pull request is closed with
+    # merged_at set).
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    gh_created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    gh_updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    merged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    base_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    head_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    head_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    # Reviews of the pull request as of gh_updated_at: pending (to fetch),
+    # complete, unavailable (GitHub refused; retried when it next changes).
+    reviews_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reviews_status_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reviews_fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    first_seen_job_id: Mapped[str | None] = mapped_column(_job_fk(), nullable=True)
+    last_seen_job_id: Mapped[str | None] = mapped_column(_job_fk(), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+def _pull_request_fk(table: str) -> ForeignKeyConstraint:
+    """A row's owner and repository are its pull request's."""
+    return ForeignKeyConstraint(
+        ["pull_request_id", "owner_id", "repository_id"],
+        [
+            "pull_requests.id",
+            "pull_requests.owner_id",
+            "pull_requests.repository_id",
+        ],
+        ondelete="CASCADE",
+        name=f"fk_{table}_pull_request",
+    )
+
+
+class PullRequestHead(Base):
+    """A head SHA a pull request was seen at (snapshots, never overwritten).
+
+    Future pull-request file rows belong to one of these snapshots.
+    """
+
+    __tablename__ = "pull_request_heads"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id", "pull_request_id", "head_sha", name="uq_pull_request_heads_sha"
+        ),
+        _pull_request_fk("pull_request_heads"),
+        _repository_fk("pull_request_heads"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("developers.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    pull_request_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    first_seen_job_id: Mapped[str | None] = mapped_column(_job_fk(), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class PullRequestReview(Base):
+    """A review of a pull request: reviewer, state and submission time only.
+
+    The review's text is never stored. A review's state can change (a
+    dismissal); the row is updated to what GitHub last reported.
+    """
+
+    __tablename__ = "pull_request_reviews"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "pull_request_id",
+            "github_id",
+            name="uq_pull_request_reviews_github_id",
+        ),
+        _pull_request_fk("pull_request_reviews"),
+        _repository_fk("pull_request_reviews"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("developers.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    pull_request_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    github_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reviewer_github_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reviewer_login: Mapped[str | None] = mapped_column(String(39), nullable=True)
+    # APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED or PENDING, as reported.
+    state: Mapped[str] = mapped_column(String(24), nullable=False)
+    submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    first_seen_job_id: Mapped[str | None] = mapped_column(_job_fk(), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 COVERAGE_INGESTED = "ingested"
 COVERAGE_EXCLUDED_BY_CAP = "excluded_by_cap"
 COVERAGE_UNAVAILABLE = "unavailable"
@@ -758,9 +976,7 @@ class IngestionCoverageInterval(Base):
             "status IN ('ingested', 'excluded_by_cap', 'unavailable')",
             name="ck_coverage_intervals_status",
         ),
-        CheckConstraint(
-            "range_start < range_end", name="ck_coverage_intervals_range"
-        ),
+        CheckConstraint("range_start < range_end", name="ck_coverage_intervals_range"),
         CheckConstraint(
             "status <> 'unavailable' OR reason IS NOT NULL",
             name="ck_coverage_intervals_unavailable_reason",
@@ -781,9 +997,7 @@ class IngestionCoverageInterval(Base):
     range_start: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
-    range_end: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+    range_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     # Items GitHub listed in the range; NULL when it was never listed.
     listed_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -818,6 +1032,11 @@ class RepositoryStorageUsage(Base):
             "commit_files_rows >= 0",
             name="ck_repository_storage_usage_commit_files",
         ),
+        CheckConstraint(
+            "pull_requests_rows >= 0 AND pull_request_heads_rows >= 0 "
+            "AND pull_request_reviews_rows >= 0",
+            name="ck_repository_storage_usage_pulls",
+        ),
     )
 
     repository_id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -831,8 +1050,17 @@ class RepositoryStorageUsage(Base):
     commit_files_rows: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0, server_default=text("0")
     )
-    # octet_length of stored variable text (commit messages, file paths),
-    # added at insert.
+    pull_requests_rows: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    pull_request_heads_rows: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    pull_request_reviews_rows: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    # octet_length of stored variable text (commit messages, file paths, PR
+    # titles, bodies and branch names), kept equal to what is stored.
     text_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     first_ingested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

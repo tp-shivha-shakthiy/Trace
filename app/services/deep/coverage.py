@@ -37,8 +37,11 @@ from app.models import (
     FILES_NOT_APPLICABLE,
     FILES_PENDING,
     FILES_UNAVAILABLE,
+    REVIEWS_PENDING,
+    REVIEWS_UNAVAILABLE,
     Commit,
     IngestionCoverageInterval,
+    PullRequest,
     Repository,
     RepositorySyncState,
 )
@@ -216,6 +219,18 @@ async def repository_commit_coverage(
         )
 
     pass_complete = state.last_pass_complete
+    pulls = (
+        await session.execute(
+            select(
+                func.count(),
+                func.count().filter(PullRequest.reviews_status == REVIEWS_PENDING),
+                func.count().filter(PullRequest.reviews_status == REVIEWS_UNAVAILABLE),
+            ).where(
+                PullRequest.owner_id == owner_id,
+                PullRequest.repository_id == repository_id,
+            )
+        )
+    ).one()
     return {
         "as_of": as_of,
         "pass_complete": pass_complete,
@@ -225,6 +240,15 @@ async def repository_commit_coverage(
         "status": state.commits_status,
         "selection_status": state.selection_status,
         "history": summary,
+        # The pull-request stream (counts toward pass_complete).
+        "pulls": {
+            "status": state.pulls_status,
+            "listing_complete": state.pulls_listing_complete,
+            "updated_through": state.pulls_cursor_updated_at,
+            "retained": pulls[0],
+            "reviews_pending": pulls[1],
+            "reviews_unavailable": pulls[2],
+        },
     }
 
 

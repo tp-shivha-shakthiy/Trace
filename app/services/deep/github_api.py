@@ -208,6 +208,26 @@ class DeepGitHub:
             },
         )
 
+    async def list_pulls(self, full_name: str, *, page: int) -> Page:
+        """All pull requests (open and closed), most recently updated first."""
+        return await self._page(
+            f"/repos/{full_name}/pulls",
+            {
+                "state": "all",
+                "sort": "updated",
+                "direction": "desc",
+                "per_page": PER_PAGE,
+                "page": page,
+            },
+        )
+
+    async def list_reviews(self, full_name: str, number: int, *, page: int) -> Page:
+        """Reviews of one pull request, oldest first."""
+        return await self._page(
+            f"/repos/{full_name}/pulls/{number}/reviews",
+            {"per_page": PER_PAGE, "page": page},
+        )
+
     async def get_commit_page(
         self, full_name: str, sha: str, page: int
     ) -> tuple[dict[str, Any], bool]:
