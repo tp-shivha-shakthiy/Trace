@@ -172,6 +172,9 @@ async def _assemble_profile(
     repo_query = select(Repository).where(
         Repository.developer_id == developer.id,
         Repository.owner_id == owner_id,
+        # A row whose name GitHub gave to another repository is kept for its
+        # history but is not part of the current profile (M1 deleted it).
+        Repository.name_superseded_at.is_(None),
     )
     if not include_private:
         repo_query = repo_query.where(Repository.is_private.is_(False))

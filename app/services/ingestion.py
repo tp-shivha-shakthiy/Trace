@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -292,6 +292,22 @@ class IngestionService:
         result = await session.execute(stmt)
         return result.scalar_one()
 
+    async def upsert_repositories(
+        self,
+        session: AsyncSession,
+        repos: list[NormalizedRepo],
+        developer_id: int,
+        owner_id: int,
+    ) -> dict[str, int]:
+        """Upsert repositories in the caller's transaction (deep selection).
+
+        Same normalisation and rules as a profile sync; repositories whose
+        languages were not fetched keep their stored languages.
+        """
+        return await self._upsert_repositories(
+            session, _unique_repos(repos), developer_id, owner_id
+        )
+
     async def _upsert_repositories(
         self,
         session: AsyncSession,
@@ -316,8 +332,12 @@ class IngestionService:
             .on_conflict_do_update(
                 index_elements=[Repository.owner_id, Repository.github_id],
                 set_={
-                    key: getattr(pg_insert(Repository).excluded, key)
-                    for key in _REPO_UPDATE_KEYS
+                    **{
+                        key: getattr(pg_insert(Repository).excluded, key)
+                        for key in _REPO_UPDATE_KEYS
+                    },
+                    # Listed again under its current name: no longer superseded.
+                    "name_superseded_at": None,
                 },
             )
             .returning(Repository.full_name, Repository.id)
@@ -359,39 +379,34 @@ class IngestionService:
         repos: list[NormalizedRepo],
         owner_id: int | None,
     ) -> None:
-        """Free stored ``full_name`` values that now name another repository.
+        """Mark stored rows whose ``full_name`` now names another repository.
 
         GitHub names are unique at any moment, but a repository can be renamed
-        and its old name reused (or deleted and recreated). A stored row still
-        holding the name would violate ``(owner_id, full_name)`` uniqueness
-        and fail every later sync. Rows still in this sync are given a
-        temporary name the upsert then overwrites; rows GitHub no longer
-        lists are removed, keeping their events with no repository link.
+        and its old name reused (or deleted and recreated). Identity is the
+        GitHub id, so such a row is never deleted: it is marked
+        ``name_superseded_at`` (keeping its real last-known name, its events,
+        commits and coverage), which takes it out of the partial
+        ``(owner_id, full_name)`` uniqueness. A row that is itself in this
+        sync under a new name is un-marked by the upsert that follows; one
+        that is not stays marked until GitHub lists its id again.
         """
         incoming = {repo.full_name: repo.github_id for repo in repos}
-        incoming_ids = set(incoming.values())
         result = await session.execute(
             select(Repository.id, Repository.github_id, Repository.full_name).where(
                 Repository.owner_id == owner_id,
                 Repository.full_name.in_(list(incoming)),
+                Repository.name_superseded_at.is_(None),
             )
         )
-        stale = [row for row in result if incoming[row.full_name] != row.github_id]
-        renamed = [row.id for row in stale if row.github_id in incoming_ids]
-        gone = [row.id for row in stale if row.github_id not in incoming_ids]
-        if renamed:
+        stale = [
+            row.id for row in result if incoming[row.full_name] != row.github_id
+        ]
+        if stale:
             await session.execute(
                 update(Repository)
-                .where(Repository.id.in_(renamed))
-                .values(full_name=func.concat("trace-renaming/", Repository.id))
+                .where(Repository.id.in_(stale))
+                .values(name_superseded_at=func.now())
             )
-        if gone:
-            await session.execute(
-                update(GithubEvent)
-                .where(GithubEvent.repository_id.in_(gone))
-                .values(repository_id=None)
-            )
-            await session.execute(delete(Repository).where(Repository.id.in_(gone)))
 
     async def _insert_events(
         self,

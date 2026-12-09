@@ -86,6 +86,57 @@ class Settings(BaseSettings):
     ingestion_repos_max_pages: int = 2
     ingestion_language_repos_limit: int = 10
 
+    # --- M1.5 deep commit ingestion (ingestion policies, not GitHub limits) ---
+    # Off by default: when false no deep job is ever created, so existing
+    # deployments behave exactly as before until this is enabled explicitly.
+    deep_sync_enabled: bool = False
+    # Initial historical window, in days.
+    deep_history_days: int = 365
+    # At most this many repositories (owned by the developer) are deep-synced.
+    deep_max_repositories: int = 50
+    # New commits discovered per repository per ingestion run (discovery and
+    # detail share it). A budget, not a retention limit: stored commits stay.
+    deep_commits_per_repo_run: int = 1000
+    # New changed-file rows stored per repository per ingestion run
+    # (architecture §7.1). A budget, not a retention limit: stored rows stay.
+    # At least GitHub's 3,000-file ceiling, so any single commit fits a fresh
+    # run's budget (a commit's files are written all at once or not at all).
+    deep_file_rows_per_repo_run: int = 50_000
+
+    @field_validator("deep_file_rows_per_repo_run")
+    @classmethod
+    def _file_budget_fits_one_commit(cls, value: int) -> int:
+        if value < 3000:
+            raise ValueError(
+                "deep_file_rows_per_repo_run must be at least 3000 (GitHub's "
+                "per-commit file ceiling)"
+            )
+        return value
+
+    # Incremental runs re-list this many days before the covered end, to catch
+    # commits whose dates were set or rewritten before they were pushed.
+    deep_incremental_overlap_days: int = 7
+    # Fraction of the observed GitHub rate limit kept free for the user's
+    # other tools; deep work pauses when remaining falls to this reserve.
+    deep_rate_limit_reserve_fraction: float = 0.40
+    # Smallest gap between two deep requests (seconds).
+    deep_min_request_interval_seconds: float = 0.25
+    # Pacing when GitHub sends no rate-limit headers, and how many such
+    # requests are allowed before pausing for deep_unobserved_pause_seconds.
+    deep_unobserved_interval_seconds: float = 2.0
+    deep_unobserved_max_requests: int = 200
+    deep_unobserved_pause_seconds: float = 900.0
+    # A paced wait longer than this (or than the rest of the slice) pauses
+    # the job durably (not_before) instead of sleeping in the worker.
+    deep_max_paced_wait_seconds: float = 30.0
+    # A deep job works in slices of at most this long, then re-queues itself
+    # so it never reaches sync_job_timeout_seconds.
+    deep_time_slice_seconds: float = 600.0
+    # Retries of a commit detail GitHub could not provide: at most this many
+    # attempts in total, at least this many days apart.
+    deep_detail_max_attempts: int = 3
+    deep_detail_retry_days: int = 7
+
     # Number of background ingestion workers pulling from the in-process queue.
     sync_worker_concurrency: int = 2
     # A sync running longer is cancelled and marked failed (rolled back).

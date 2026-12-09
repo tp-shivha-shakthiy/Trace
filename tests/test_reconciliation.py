@@ -197,8 +197,9 @@ def _assert_matches_orm(engine) -> None:
         for t in APP_TABLES
         for fk in insp.get_foreign_keys(t)
     }
-    assert unique == UNIQUE_CONSTRAINTS
-    assert indexes == INDEXES
+    # The M1 tables only; the M1.5 tables are checked in test_migrations.py.
+    assert unique == {k: v for k, v in UNIQUE_CONSTRAINTS.items() if k[0] in APP_TABLES}
+    assert indexes == {k: v for k, v in INDEXES.items() if k[0] in APP_TABLES}
     assert fks == FOREIGN_KEYS
 
 
@@ -266,7 +267,7 @@ def test_fresh_database_upgrades_through_0001_and_0002(
         assert _catalog_snapshot(engine) == before  # no-op on a 0001 database
 
         command.upgrade(_config(), "head")
-        assert _revision(engine) == "0003"
+        assert _revision(engine) == "0006"
         _assert_matches_orm(engine)
         command.check(_config())
     finally:
@@ -279,7 +280,7 @@ def test_legacy_database_is_reconciled(legacy):
 
     _adopt(legacy)
 
-    assert _revision(legacy) == "0003"
+    assert _revision(legacy) == "0006"
     assert _unique_kind(legacy, "github_events", EVENT_KEY) == "constraint"
     for table in OWNER_FK_TABLES:
         assert _owner_fk_names(legacy, table) == {f"{table}_owner_id_fkey"}
@@ -349,16 +350,38 @@ def test_standalone_fetched_developers_index_is_attached(legacy):
 
 
 def test_rerunning_reconciliation_is_harmless(legacy):
+    # 0005 checks its tables column for column, and 0006 adds columns to
+    # them: re-running 0002-0005 is harmless on a 0005 schema only (below:
+    # on a 0006 schema it is refused and changes nothing).
+    command.stamp(_config(), "0001")
+    command.upgrade(_config(), "0005")
+    snapshot = _catalog_snapshot(legacy)
+    rows = _row_counts(legacy)
+
+    command.stamp(_config(), "0001")  # run 0002-0005 again
+    command.upgrade(_config(), "0005")
+
+    assert _revision(legacy) == "0005"
+    assert _catalog_snapshot(legacy) == snapshot  # same objects, same oids
+    assert _row_counts(legacy) == rows
+    command.upgrade(_config(), "head")
+    command.check(_config())
+
+
+def test_rerunning_from_the_baseline_on_head_is_refused_and_changes_nothing(
+    legacy,
+):
     _adopt(legacy)
     snapshot = _catalog_snapshot(legacy)
     rows = _row_counts(legacy)
 
-    _adopt(legacy)  # stamp back to 0001 and run 0002 and 0003 again
+    command.stamp(_config(), "0001")
+    with pytest.raises(CommandError, match="0005 refused"):
+        command.upgrade(_config(), "head")
 
-    assert _revision(legacy) == "0003"
-    assert _catalog_snapshot(legacy) == snapshot  # same objects, same oids
+    assert _revision(legacy) == "0001"  # the stamp; no revision ran
+    assert _catalog_snapshot(legacy) == snapshot
     assert _row_counts(legacy) == rows
-    command.check(_config())
 
 
 # --- safe failures: nothing changes -----------------------------------------
