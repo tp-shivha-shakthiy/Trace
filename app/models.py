@@ -16,6 +16,9 @@ M1.5 deep ingestion (revision 0005), each row in one owner's partition:
 * ``pull_requests``                 - pull requests of a selected repository
 * ``pull_request_heads``            - every head SHA a pull request was seen at
 * ``pull_request_reviews``          - review metadata (reviewer, state, time)
+* ``repository_manifests``          - dependency/configuration manifests seen
+                                      (path, blob SHA, parse status; no content)
+* ``manifest_dependencies``         - what each manifest blob declares
 * ``ingestion_coverage_intervals``  - what was listed, excluded or unavailable
 * ``repository_storage_usage``      - cumulative row counters per repository
 
@@ -318,6 +321,8 @@ class SyncJob(Base):
     # Pull requests stored or refreshed, and reviews stored (revision 0007).
     pulls_ingested: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pull_reviews_stored: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Manifest blobs parsed (or recorded unparsed) by the job (revision 0008).
+    manifests_ingested: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # True when a succeeded deep job left work undone (cap, unavailable data,
     # pending details); NULL until the job succeeds.
     deep_incomplete: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
@@ -422,6 +427,11 @@ class RepositorySyncState(Base, TimestampMixin):
         CheckConstraint(
             "run_pulls_used >= 0", name="ck_repository_sync_state_run_pulls_budget"
         ),
+        CheckConstraint(
+            "manifests_status IN ('never', 'ok', 'not_found', 'forbidden', "
+            "'empty', 'error')",
+            name="ck_repository_sync_state_manifests_status",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -508,6 +518,19 @@ class RepositorySyncState(Base, TimestampMixin):
     # (architecture decision 5: at most deep_pulls_per_repo_run per run).
     run_pulls_used: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
+    )
+
+    # Manifest stream (revision 0008). manifests_head_sha: the default-branch
+    # head whose tree was fully processed (unchanged head -> nothing to do).
+    # manifests_coverage_reason: why that tree's manifests are only partly
+    # covered ('tree_truncated', 'manifest_cap'), NULL when fully.
+    manifests_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="never", server_default=text("'never'")
+    )
+    manifests_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    manifests_head_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    manifests_coverage_reason: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
     )
 
     # Outcome of the last pass (architecture §9.1 pass_complete).
@@ -945,6 +968,125 @@ class PullRequestReview(Base):
     )
 
 
+PARSE_PARSED = "parsed"
+PARSE_PRESENCE_ONLY = "presence_only"
+PARSE_TOO_LARGE = "too_large"
+PARSE_INVALID = "invalid"
+PARSE_ERROR = "error"
+
+
+class RepositoryManifest(Base):
+    """A dependency or configuration manifest at one blob SHA.
+
+    Content-addressed: a changed file is a new row (new ``blob_sha``) and the
+    earlier rows are kept as history, with ``is_current`` false. A manifest
+    deleted from the default branch keeps its rows, none current. The file's
+    contents are never stored, only what its dependencies say.
+    """
+
+    __tablename__ = "repository_manifests"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "repository_id",
+            "path",
+            "blob_sha",
+            name="uq_repository_manifests_path_blob",
+        ),
+        UniqueConstraint(
+            "id",
+            "owner_id",
+            "repository_id",
+            name="uq_repository_manifests_id_owner_repository",
+        ),
+        _repository_fk("repository_manifests"),
+        CheckConstraint(
+            "parse_status IN ('parsed', 'presence_only', 'too_large', 'invalid', "
+            "'error')",
+            name="ck_repository_manifests_parse_status",
+        ),
+        CheckConstraint("size_bytes >= 0", name="ck_repository_manifests_size"),
+        # At most one current row per path.
+        Index(
+            "uq_repository_manifests_current_path",
+            "owner_id",
+            "repository_id",
+            "path",
+            unique=True,
+            postgresql_where=text("is_current"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("developers.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    manifest_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    blob_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    # The default-branch head the blob was first seen at.
+    commit_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    # parsed | presence_only (format not parsed by design) | too_large (over
+    # 256 KB, not fetched) | invalid (malformed or rejected) | error (GitHub
+    # could not provide the blob; retried next run).
+    parse_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    parse_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    parser_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    first_seen_job_id: Mapped[str | None] = mapped_column(_job_fk(), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    parsed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class ManifestDependency(Base):
+    """One dependency a manifest blob declares (name, version text, scope)."""
+
+    __tablename__ = "manifest_dependencies"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "manifest_id",
+            "ecosystem",
+            "name",
+            "scope",
+            name="uq_manifest_dependencies_entry",
+        ),
+        ForeignKeyConstraint(
+            ["manifest_id", "owner_id", "repository_id"],
+            [
+                "repository_manifests.id",
+                "repository_manifests.owner_id",
+                "repository_manifests.repository_id",
+            ],
+            ondelete="CASCADE",
+            name="fk_manifest_dependencies_manifest",
+        ),
+        _repository_fk("manifest_dependencies"),
+        Index("ix_manifest_dependencies_name", "owner_id", "ecosystem", "name"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("developers.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    manifest_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # npm, pypi, conda, cargo, go, maven, packagist, helm, docker,
+    # github-actions, github-runner, engine.
+    ecosystem: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    version_spec: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The dependency type as the manifest states it (e.g. dependencies,
+    # devDependencies, dev, build, optional:docs, compile, test, base_image).
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
 COVERAGE_INGESTED = "ingested"
 COVERAGE_EXCLUDED_BY_CAP = "excluded_by_cap"
 COVERAGE_UNAVAILABLE = "unavailable"
@@ -1037,6 +1179,10 @@ class RepositoryStorageUsage(Base):
             "AND pull_request_reviews_rows >= 0",
             name="ck_repository_storage_usage_pulls",
         ),
+        CheckConstraint(
+            "manifests_rows >= 0 AND manifest_dependency_rows >= 0",
+            name="ck_repository_storage_usage_manifests",
+        ),
     )
 
     repository_id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1057,6 +1203,12 @@ class RepositoryStorageUsage(Base):
         BigInteger, nullable=False, default=0, server_default=text("0")
     )
     pull_request_reviews_rows: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    manifests_rows: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    manifest_dependency_rows: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0, server_default=text("0")
     )
     # octet_length of stored variable text (commit messages, file paths, PR

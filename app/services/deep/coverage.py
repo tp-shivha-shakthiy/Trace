@@ -37,12 +37,15 @@ from app.models import (
     FILES_NOT_APPLICABLE,
     FILES_PENDING,
     FILES_UNAVAILABLE,
+    PARSE_PARSED,
+    PARSE_PRESENCE_ONLY,
     REVIEWS_PENDING,
     REVIEWS_UNAVAILABLE,
     Commit,
     IngestionCoverageInterval,
     PullRequest,
     Repository,
+    RepositoryManifest,
     RepositorySyncState,
 )
 from app.services.deep.commits import FILES_REASON_NOT_ENABLED, STREAM_COMMITS
@@ -231,6 +234,22 @@ async def repository_commit_coverage(
             )
         )
     ).one()
+    manifests = (
+        await session.execute(
+            select(
+                func.count(),
+                func.count().filter(
+                    RepositoryManifest.parse_status.not_in(
+                        (PARSE_PARSED, PARSE_PRESENCE_ONLY)
+                    )
+                ),
+            ).where(
+                RepositoryManifest.owner_id == owner_id,
+                RepositoryManifest.repository_id == repository_id,
+                RepositoryManifest.is_current.is_(True),
+            )
+        )
+    ).one()
     return {
         "as_of": as_of,
         "pass_complete": pass_complete,
@@ -248,6 +267,14 @@ async def repository_commit_coverage(
             "retained": pulls[0],
             "reviews_pending": pulls[1],
             "reviews_unavailable": pulls[2],
+        },
+        # The manifest stream (counts toward pass_complete).
+        "manifests": {
+            "status": state.manifests_status,
+            "head_sha": state.manifests_head_sha,
+            "partial_reason": state.manifests_coverage_reason,
+            "current": manifests[0],
+            "not_parsed": manifests[1],
         },
     }
 

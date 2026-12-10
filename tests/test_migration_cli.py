@@ -46,7 +46,7 @@ def test_cli_upgrade_head_migrates_a_fresh_database(disposable_database_url):
     assert code == 0, out
 
     code, out = _run(disposable_database_url, "current")
-    assert code == 0 and "0007 (head)" in out, out
+    assert code == 0 and "0008 (head)" in out, out
 
     code, out = _run(disposable_database_url, "check")
     assert code == 0 and "No new upgrade operations detected" in out, out
@@ -103,7 +103,7 @@ def test_upgrade_waits_for_the_migration_lock(disposable_database_url):
         holder.dispose()
 
     code, out = _run(disposable_database_url, "current")
-    assert "0007 (head)" in out, out
+    assert "0008 (head)" in out, out
 
 
 def test_concurrent_upgrades_both_succeed(disposable_database_url):

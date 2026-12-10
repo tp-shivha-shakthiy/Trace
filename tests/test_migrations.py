@@ -43,9 +43,12 @@ APP_TABLES = {
     "pull_requests",
     "pull_request_heads",
     "pull_request_reviews",
+    # M1.5.4 manifests (0008)
+    "repository_manifests",
+    "manifest_dependencies",
 }
 
-HEAD = "0007"
+HEAD = "0008"
 
 PRIMARY_KEYS = {table: ["id"] for table in APP_TABLES}
 PRIMARY_KEYS["repository_storage_usage"] = ["repository_id", "owner_id"]
@@ -103,6 +106,24 @@ UNIQUE_CONSTRAINTS = {
         "pull_request_id",
         "github_id",
     ],
+    ("repository_manifests", "uq_repository_manifests_path_blob"): [
+        "owner_id",
+        "repository_id",
+        "path",
+        "blob_sha",
+    ],
+    ("repository_manifests", "uq_repository_manifests_id_owner_repository"): [
+        "id",
+        "owner_id",
+        "repository_id",
+    ],
+    ("manifest_dependencies", "uq_manifest_dependencies_entry"): [
+        "owner_id",
+        "manifest_id",
+        "ecosystem",
+        "name",
+        "scope",
+    ],
 }
 
 # (table, name) -> (columns, unique). Indexes not backing a constraint.
@@ -152,6 +173,14 @@ INDEXES = {
         ["owner_id", "repository_id", "gh_updated_at"],
         False,
     ),
+    ("repository_manifests", "uq_repository_manifests_current_path"): (
+        ["owner_id", "repository_id", "path"],
+        True,
+    ),
+    ("manifest_dependencies", "ix_manifest_dependencies_name"): (
+        ["owner_id", "ecosystem", "name"],
+        False,
+    ),
 }
 
 # Partial indexes: name -> predicate fragment that must appear in indexdef.
@@ -161,6 +190,7 @@ PARTIAL_INDEXES = {
     "ix_commits_detail_pending": "detail_status)::text = 'pending'",
     "ix_commits_files_pending": "files_status)::text = 'pending'",
     "ix_pull_requests_reviews_pending": "reviews_status)::text = 'pending'",
+    "uq_repository_manifests_current_path": "WHERE is_current",
 }
 
 # (table, name) -> (column, referred table, ON DELETE). Exactly one per column:
@@ -230,6 +260,7 @@ _JOB_FKS = {
     "pull_requests": ["first_seen_job_id", "last_seen_job_id"],
     "pull_request_heads": ["first_seen_job_id"],
     "pull_request_reviews": ["first_seen_job_id"],
+    "repository_manifests": ["first_seen_job_id"],
 }
 DEEP_FOREIGN_KEYS = {
     **{
@@ -248,6 +279,8 @@ DEEP_FOREIGN_KEYS = {
             "pull_requests",
             "pull_request_heads",
             "pull_request_reviews",
+            "repository_manifests",
+            "manifest_dependencies",
         )
     },
     **{
@@ -266,8 +299,17 @@ DEEP_FOREIGN_KEYS = {
             "pull_requests",
             "pull_request_heads",
             "pull_request_reviews",
+            "repository_manifests",
+            "manifest_dependencies",
         )
     },
+    # A dependency's owner and repository are its manifest's.
+    ("manifest_dependencies", "fk_manifest_dependencies_manifest"): (
+        ["manifest_id", "owner_id", "repository_id"],
+        "repository_manifests",
+        ["id", "owner_id", "repository_id"],
+        "CASCADE",
+    ),
     # A head's or review's owner and repository are its pull request's.
     **{
         (table, f"fk_{table}_pull_request"): (
@@ -340,14 +382,25 @@ SERVER_DEFAULTS = {
     ("repository_storage_usage", "pull_requests_rows"): "0",
     ("repository_storage_usage", "pull_request_heads_rows"): "0",
     ("repository_storage_usage", "pull_request_reviews_rows"): "0",
+    ("repository_sync_state", "manifests_status"): "'never'::character varying",
+    ("repository_storage_usage", "manifests_rows"): "0",
+    ("repository_storage_usage", "manifest_dependency_rows"): "0",
     **{
         (table, column): default
-        for table in ("pull_requests", "pull_request_heads", "pull_request_reviews")
+        for table in (
+            "pull_requests",
+            "pull_request_heads",
+            "pull_request_reviews",
+            "repository_manifests",
+        )
         for column, default in (
             ("id", f"nextval('{table}_id_seq'::regclass)"),
             ("first_seen_at", "now()"),
         )
     },
+    ("manifest_dependencies", "id"): (
+        "nextval('manifest_dependencies_id_seq'::regclass)"
+    ),
 }
 
 

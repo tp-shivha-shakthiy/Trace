@@ -76,6 +76,10 @@ from app.services.deep.github_api import (
     DeepGitHub,
     DeepUnavailable,
 )
+from app.services.deep.manifests import (
+    RepositoryManifestIngestor,
+    unsettled_manifests,
+)
 from app.services.deep.pulls import RepositoryPullIngestor
 
 # Re-exported: raised by RunContext.check_deadline and by the rate budget.
@@ -325,6 +329,7 @@ class RepositoryCommitIngestor:
                 await self._mark_backfill_done()
         await self.fetch_details()
         await RepositoryPullIngestor(self).ingest()
+        await RepositoryManifestIngestor(self).ingest()
         await self._finish_pass()
 
     # -------------------------------------------------------------- listing
@@ -1042,6 +1047,14 @@ class RepositoryCommitIngestor:
                 and state.pulls_listed_job_id == run.job_id
                 and state.pulls_listing_complete is True
                 and not pulls_incomplete
+                # Manifests: the head's whole tree matched (not truncated, at
+                # most 20 manifests) and every current one parsed or
+                # recorded by presence (architecture v3 §9).
+                and state.manifests_status == "ok"
+                and state.manifests_coverage_reason is None
+                and not await unsettled_manifests(
+                    session, run.owner_id, self.repo.repository_id
+                )
             )
             state.last_pass_job_id = run.job_id
             state.last_pass_at = run.now
@@ -1300,9 +1313,11 @@ class RepositoryCommitIngestor:
         pull_requests: int = 0,
         pull_heads: int = 0,
         pull_reviews: int = 0,
+        manifests: int = 0,
+        manifest_dependencies: int = 0,
     ) -> None:
         run = self.run
-        ingested = commits > 0 or pull_requests > 0
+        ingested = commits > 0 or pull_requests > 0 or manifests > 0
         stmt = pg_insert(RepositoryStorageUsage).values(
             owner_id=run.owner_id,
             repository_id=self.repo.repository_id,
@@ -1312,6 +1327,8 @@ class RepositoryCommitIngestor:
             pull_requests_rows=max(pull_requests, 0),
             pull_request_heads_rows=max(pull_heads, 0),
             pull_request_reviews_rows=max(pull_reviews, 0),
+            manifests_rows=max(manifests, 0),
+            manifest_dependency_rows=max(manifest_dependencies, 0),
             text_bytes=max(text_bytes, 0),
             first_ingested_at=run.now if ingested else None,
             last_ingested_at=run.now if ingested else None,
@@ -1329,6 +1346,9 @@ class RepositoryCommitIngestor:
                     + pull_heads,
                     "pull_request_reviews_rows": usage.pull_request_reviews_rows
                     + pull_reviews,
+                    "manifests_rows": usage.manifests_rows + manifests,
+                    "manifest_dependency_rows": usage.manifest_dependency_rows
+                    + manifest_dependencies,
                     "text_bytes": usage.text_bytes + text_bytes,
                     "first_ingested_at": func.coalesce(
                         usage.first_ingested_at, stmt.excluded.first_ingested_at
@@ -1351,6 +1371,7 @@ class RepositoryCommitIngestor:
         files_stored: int = 0,
         pulls: int = 0,
         reviews: int = 0,
+        manifests: int = 0,
     ) -> None:
         await session.execute(
             update(SyncJob)
@@ -1369,5 +1390,7 @@ class RepositoryCommitIngestor:
                 pulls_ingested=func.coalesce(SyncJob.pulls_ingested, 0) + pulls,
                 pull_reviews_stored=func.coalesce(SyncJob.pull_reviews_stored, 0)
                 + reviews,
+                manifests_ingested=func.coalesce(SyncJob.manifests_ingested, 0)
+                + manifests,
             )
         )

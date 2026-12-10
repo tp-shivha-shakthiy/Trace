@@ -15,6 +15,8 @@ Serves, through ``httpx.MockTransport``:
   changes), or renamed (``previous_filename``, no patch);
 * ``GET /repos/{o}/{r}/pulls``: pull requests, most recently updated first,
   paginated by ``per_page``; ``/pulls/{n}/reviews``: their reviews;
+* ``GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`` and ``/git/blobs/{sha}``:
+  the repository's ``files`` (path -> text) as a git tree and base64 blobs;
 * scripted failures per path (``fail[path] = [status, ...]``) or per page of
   a commit's detail (``fail_pages[(path, page)] = [status, ...]``).
 
@@ -24,6 +26,7 @@ was fetched twice". Nothing here talks to the network.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import random
 from collections import Counter
@@ -42,6 +45,12 @@ NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
 
 def iso(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def blob_sha(text: str) -> str:
+    """Git's blob SHA of ``text``."""
+    data = text.encode()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def sha_for(*parts) -> str:
@@ -186,6 +195,10 @@ class FakeGitHub:
     # full_name -> raw pull requests; (full_name, number) -> raw reviews
     pulls: dict[str, list[dict]] = field(default_factory=dict)
     reviews: dict[tuple[str, int], list[dict]] = field(default_factory=dict)
+    # full_name -> {path: text} served as the git tree and blobs
+    files_by_repo: dict[str, dict[str, str]] = field(default_factory=dict)
+    # full_names whose tree GitHub reports as truncated
+    truncated_trees: set[str] = field(default_factory=set)
     # full_name -> head sha (default: newest commit's sha)
     heads: dict[str, str] = field(default_factory=dict)
     # path -> list of statuses to return before succeeding (consumed)
@@ -272,6 +285,39 @@ class FakeGitHub:
             return self._page(ordered, params)
 
         parts = path.split("/")
+        # /repos/{owner}/{name}/git/trees/{sha} and /git/blobs/{sha}
+        if len(parts) == 7 and parts[1] == "repos" and parts[4] == "git":
+            full_name = f"{parts[2]}/{parts[3]}"
+            files = self.files_by_repo.get(full_name, {})
+            if parts[5] == "trees":
+                return self._json(
+                    {
+                        "sha": parts[6],
+                        "tree": [{"path": "src", "type": "tree", "sha": "0" * 40}]
+                        + [
+                            {
+                                "path": path,
+                                "type": "blob",
+                                "sha": blob_sha(text),
+                                "size": len(text.encode()),
+                            }
+                            for path, text in sorted(files.items())
+                        ],
+                        "truncated": full_name in self.truncated_trees,
+                    }
+                )
+            if parts[5] == "blobs":
+                for text in files.values():
+                    if blob_sha(text) == parts[6]:
+                        return self._json(
+                            {
+                                "sha": parts[6],
+                                "encoding": "base64",
+                                "content": base64.b64encode(text.encode()).decode(),
+                            }
+                        )
+            return self._json({"message": "Not Found"}, status=404)
+
         # /repos/{owner}/{name}/pulls[/{number}/reviews]
         if len(parts) >= 5 and parts[1] == "repos" and parts[4] == "pulls":
             full_name = f"{parts[2]}/{parts[3]}"

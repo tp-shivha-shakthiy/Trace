@@ -267,7 +267,7 @@ def test_fresh_database_upgrades_through_0001_and_0002(
         assert _catalog_snapshot(engine) == before  # no-op on a 0001 database
 
         command.upgrade(_config(), "head")
-        assert _revision(engine) == "0007"
+        assert _revision(engine) == "0008"
         _assert_matches_orm(engine)
         command.check(_config())
     finally:
@@ -280,7 +280,7 @@ def test_legacy_database_is_reconciled(legacy):
 
     _adopt(legacy)
 
-    assert _revision(legacy) == "0007"
+    assert _revision(legacy) == "0008"
     assert _unique_kind(legacy, "github_events", EVENT_KEY) == "constraint"
     for table in OWNER_FK_TABLES:
         assert _owner_fk_names(legacy, table) == {f"{table}_owner_id_fkey"}

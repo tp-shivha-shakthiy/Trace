@@ -15,6 +15,7 @@ Pagination follows GitHub's ``Link`` header (``rel="next"``).
 
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -227,6 +228,31 @@ class DeepGitHub:
             f"/repos/{full_name}/pulls/{number}/reviews",
             {"per_page": PER_PAGE, "page": page},
         )
+
+    async def get_tree(
+        self, full_name: str, sha: str
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """The recursive tree at ``sha`` and GitHub's ``truncated`` flag."""
+        path = f"/repos/{full_name}/git/trees/{sha}"
+        response = await self._get(path, {"recursive": "1"})
+        body = await self._json(response, path)
+        if not isinstance(body, dict) or not isinstance(body.get("tree"), list):
+            raise DeepUnavailable(REASON_SERVER_ERROR, response.status_code, path)
+        return body["tree"], bool(body.get("truncated"))
+
+    async def get_blob(self, full_name: str, sha: str) -> bytes:
+        """A blob's bytes (GitHub sends them base64-encoded)."""
+        path = f"/repos/{full_name}/git/blobs/{sha}"
+        response = await self._get(path)
+        body = await self._json(response, path)
+        try:
+            if body.get("encoding") != "base64":
+                raise ValueError(body.get("encoding"))
+            return base64.b64decode(body["content"])
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise DeepUnavailable(
+                REASON_SERVER_ERROR, response.status_code, path
+            ) from exc
 
     async def get_commit_page(
         self, full_name: str, sha: str, page: int
