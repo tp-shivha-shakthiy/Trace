@@ -13,6 +13,10 @@ Serves, through ``httpx.MockTransport``:
   per page with a ``Link`` to the next, at most 3,000 files in all (GitHub's
   ceiling). Files are modified with a patch, or binary (no patch, no line
   changes), or renamed (``previous_filename``, no patch);
+* ``GET /repos/{o}/{r}/pulls``: pull requests, most recently updated first,
+  paginated by ``per_page``; ``/pulls/{n}/reviews``: their reviews;
+* ``GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`` and ``/git/blobs/{sha}``:
+  the repository's ``files`` (path -> text) as a git tree and base64 blobs;
 * scripted failures per path (``fail[path] = [status, ...]``) or per page of
   a commit's detail (``fail_pages[(path, page)] = [status, ...]``).
 
@@ -22,6 +26,7 @@ was fetched twice". Nothing here talks to the network.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import random
 from collections import Counter
@@ -40,6 +45,12 @@ NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
 
 def iso(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def blob_sha(text: str) -> str:
+    """Git's blob SHA of ``text``."""
+    data = text.encode()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def sha_for(*parts) -> str:
@@ -69,6 +80,49 @@ def make_commit(
         "author": {"id": GITHUB_ID, "login": login},
         "committer": {"id": GITHUB_ID, "login": login},
         "parents": [{"sha": sha_for(repo, idx - 1)}],
+    }
+
+
+def make_pull(
+    repo: str,
+    number: int,
+    updated_at: datetime,
+    *,
+    author_id: int = GITHUB_ID,
+    login: str = LOGIN,
+    state: str = "open",
+    merged: bool = False,
+    body: str | None = "Describes the change.",
+    head: int = 1,
+) -> dict:
+    """A raw pull request as GitHub lists it (fields TRACE ignores included)."""
+    closed_at = iso(updated_at) if state == "closed" else None
+    return {
+        "id": 900_000 + number,
+        "number": number,
+        "state": state,
+        "title": f"PR {number} in {repo}",
+        "body": body,
+        "user": {"id": author_id, "login": login},
+        "created_at": iso(updated_at - timedelta(days=2)),
+        "updated_at": iso(updated_at),
+        "closed_at": closed_at,
+        "merged_at": closed_at if merged else None,
+        "base": {"ref": "main", "sha": sha_for(repo, 0)},
+        "head": {"ref": f"feature-{number}", "sha": sha_for(f"{repo}#{number}", head)},
+        "diff_url": f"https://github.com/{repo}/pull/{number}.diff",
+        "draft": False,
+    }
+
+
+def make_review(review_id: int, state: str, submitted_at: datetime | None) -> dict:
+    return {
+        "id": review_id,
+        "user": {"id": 5000 + review_id, "login": f"reviewer{review_id}"},
+        "state": state,
+        "submitted_at": iso(submitted_at) if submitted_at else None,
+        "body": "a reviewer's comment (never stored)",
+        "commit_id": "c" * 40,
     }
 
 
@@ -138,6 +192,13 @@ class FakeGitHub:
     # GitHub lists at most this many files of a commit; raise it to simulate
     # GitHub linking past its documented ceiling.
     file_ceiling: int = 3000
+    # full_name -> raw pull requests; (full_name, number) -> raw reviews
+    pulls: dict[str, list[dict]] = field(default_factory=dict)
+    reviews: dict[tuple[str, int], list[dict]] = field(default_factory=dict)
+    # full_name -> {path: text} served as the git tree and blobs
+    files_by_repo: dict[str, dict[str, str]] = field(default_factory=dict)
+    # full_names whose tree GitHub reports as truncated
+    truncated_trees: set[str] = field(default_factory=set)
     # full_name -> head sha (default: newest commit's sha)
     heads: dict[str, str] = field(default_factory=dict)
     # path -> list of statuses to return before succeeding (consumed)
@@ -224,6 +285,59 @@ class FakeGitHub:
             return self._page(ordered, params)
 
         parts = path.split("/")
+        # /repos/{owner}/{name}/git/trees/{sha} and /git/blobs/{sha}
+        if len(parts) == 7 and parts[1] == "repos" and parts[4] == "git":
+            full_name = f"{parts[2]}/{parts[3]}"
+            files = self.files_by_repo.get(full_name, {})
+            if parts[5] == "trees":
+                return self._json(
+                    {
+                        "sha": parts[6],
+                        "tree": [{"path": "src", "type": "tree", "sha": "0" * 40}]
+                        + [
+                            {
+                                "path": path,
+                                "type": "blob",
+                                "sha": blob_sha(text),
+                                "size": len(text.encode()),
+                            }
+                            for path, text in sorted(files.items())
+                        ],
+                        "truncated": full_name in self.truncated_trees,
+                    }
+                )
+            if parts[5] == "blobs":
+                for text in files.values():
+                    if blob_sha(text) == parts[6]:
+                        return self._json(
+                            {
+                                "sha": parts[6],
+                                "encoding": "base64",
+                                "content": base64.b64encode(text.encode()).decode(),
+                            }
+                        )
+            return self._json({"message": "Not Found"}, status=404)
+
+        # /repos/{owner}/{name}/pulls[/{number}/reviews]
+        if len(parts) >= 5 and parts[1] == "repos" and parts[4] == "pulls":
+            full_name = f"{parts[2]}/{parts[3]}"
+            if full_name not in self.pulls and not any(
+                r["full_name"] == full_name for r in self.repos
+            ):
+                return self._json({"message": "Not Found"}, status=404)
+            if len(parts) == 5:
+                ordered = sorted(
+                    self.pulls.get(full_name, []),
+                    key=lambda p: (p["updated_at"], p["number"]),
+                    reverse=True,
+                )
+                return self._page(ordered, params)
+            if len(parts) == 7 and parts[6] == "reviews":
+                return self._page(
+                    self.reviews.get((full_name, int(parts[5])), []), params
+                )
+            return self._json({"message": "Not Found"}, status=404)
+
         # /repos/{owner}/{name}/commits[/{ref}]
         if len(parts) >= 5 and parts[1] == "repos" and parts[4] == "commits":
             full_name = f"{parts[2]}/{parts[3]}"

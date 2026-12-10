@@ -1,4 +1,4 @@
-"""Revisions 0004-0006 (M1.5 deep ingestion), on disposable databases.
+"""Revisions 0004-0008 (M1.5 deep ingestion), on disposable databases.
 
 Upgrade with existing data, re-run on an adopted database, refusal of a
 conflicting pre-existing object (nothing changes), irreversibility and
@@ -90,7 +90,7 @@ def test_upgrade_from_0003_with_data_keeps_rows_and_marks_jobs_profile(engine):
 
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0006"
+    assert _revision(engine) == "0008"
     with engine.connect() as conn:
         job = conn.execute(
             text(
@@ -170,7 +170,7 @@ def test_conflicting_sync_job_column_is_refused(engine):
     assert "not_before" not in _sync_job_columns(engine)
 
 
-@pytest.mark.parametrize("target", ["0005", "0004", "0003"])
+@pytest.mark.parametrize("target", ["0007", "0006", "0005", "0004", "0003"])
 def test_downgrade_is_refused_and_data_kept(engine, target):
     command.upgrade(_config(), "head")
     _seed_m1(engine)
@@ -178,12 +178,14 @@ def test_downgrade_is_refused_and_data_kept(engine, target):
     with pytest.raises(CommandError, match="irreversible"):
         command.downgrade(_config(), target)
 
-    assert _revision(engine) == "0006"
+    assert _revision(engine) == "0008"
     assert DEEP_TABLES <= set(inspect(engine).get_table_names())
     assert "commit_files" in inspect(engine).get_table_names()
 
 
-@pytest.mark.parametrize("span", ["0003:0004", "0004:0005", "0005:0006"])
+@pytest.mark.parametrize(
+    "span", ["0003:0004", "0004:0005", "0005:0006", "0006:0007", "0007:0008"]
+)
 def test_offline_sql_rendering_is_refused(engine, span):
     with pytest.raises(CommandError, match="cannot be rendered as offline SQL"):
         command.upgrade(_config(), span, sql=True)
@@ -348,7 +350,7 @@ def test_0006_upgrade_from_0005_keeps_rows_and_adds_defaults(engine):
 
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0006"
+    assert _revision(engine) == "0008"
     with engine.connect() as conn:
         usage = conn.execute(
             text("SELECT commits_rows, commit_files_rows FROM repository_storage_usage")
@@ -410,7 +412,7 @@ def test_rerunning_0006_on_an_adopted_database_is_harmless(engine):
     command.stamp(_config(), "0005")
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0006"
+    assert _revision(engine) == "0008"
     assert _relation_oids(engine) == before
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM commit_files")).scalar() == 1
@@ -448,3 +450,154 @@ def test_conflicting_file_budget_column_is_refused(engine):
         command.upgrade(_config(), "head")
     assert _revision(engine) == "0005"
     assert "commit_files" not in inspect(engine).get_table_names()
+
+
+# --- 0007: pull requests ------------------------------------------------------
+
+
+def test_0006_release_inserts_still_work_after_0007(engine):
+    """The previous release names none of 0007's columns in its inserts."""
+    command.upgrade(_config(), "0006")
+    _seed_m1(engine)
+    command.upgrade(_config(), "head")
+    assert _revision(engine) == "0008"
+    with engine.begin() as conn:
+        dev, repo, _ = _seed_commit(conn)
+        conn.execute(
+            text(
+                "INSERT INTO repository_sync_state (owner_id, repository_id, "
+                "commits_status, commits_backfill_done, run_commits_used, "
+                "run_file_rows_used) VALUES (:d, :r, 'never', false, 0, 0)"
+            ),
+            {"d": dev, "r": repo},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO repository_storage_usage (owner_id, repository_id, "
+                "commits_rows, coverage_interval_rows, text_bytes, "
+                "commit_files_rows) VALUES (:d, :r, 1, 0, 0, 0)"
+            ),
+            {"d": dev, "r": repo},
+        )
+        state = conn.execute(
+            text(
+                "SELECT pulls_status, run_pulls_used, pulls_listed_job_id "
+                "FROM repository_sync_state"
+            )
+        ).one()
+        usage = conn.execute(
+            text(
+                "SELECT pull_requests_rows, pull_request_heads_rows, "
+                "pull_request_reviews_rows FROM repository_storage_usage"
+            )
+        ).one()
+    assert tuple(state) == ("never", 0, None)
+    assert tuple(usage) == (0, 0, 0)
+    command.check(_config())
+
+
+def test_rerunning_0007_on_an_adopted_database_is_harmless(engine):
+    command.upgrade(_config(), "head")
+    _seed_m1(engine)
+    before = _relation_oids(engine)
+
+    command.stamp(_config(), "0006")
+    command.upgrade(_config(), "head")
+
+    assert _revision(engine) == "0008"
+    assert _relation_oids(engine) == before
+
+
+def test_conflicting_pull_requests_table_is_refused_and_nothing_changes(engine):
+    command.upgrade(_config(), "0006")
+    with engine.begin() as conn:
+        conn.execute(
+            text("CREATE TABLE pull_requests (id bigint PRIMARY KEY, body text)")
+        )
+
+    with pytest.raises(CommandError, match="0007 refused: table pull_requests"):
+        command.upgrade(_config(), "head")
+
+    assert _revision(engine) == "0006"
+    tables = set(inspect(engine).get_table_names())
+    assert "pull_request_reviews" not in tables
+    with engine.connect() as conn:
+        added = conn.execute(
+            text(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'repository_sync_state' "
+                "AND column_name = 'pulls_status'"
+            )
+        ).scalar()
+    assert added == 0  # one transaction: the earlier columns rolled back
+
+
+# --- 0008: manifests --------------------------------------------------------------
+
+
+def test_0007_release_inserts_still_work_after_0008(engine):
+    """The previous release names none of 0008's columns in its inserts."""
+    command.upgrade(_config(), "head")
+    _seed_m1(engine)
+    with engine.begin() as conn:
+        dev, repo, _ = _seed_commit(conn)
+        conn.execute(
+            text(
+                "INSERT INTO repository_sync_state (owner_id, repository_id, "
+                "commits_status, commits_backfill_done, run_commits_used, "
+                "run_file_rows_used, pulls_status, run_pulls_used) "
+                "VALUES (:d, :r, 'never', false, 0, 0, 'never', 0)"
+            ),
+            {"d": dev, "r": repo},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO repository_storage_usage (owner_id, repository_id, "
+                "commits_rows, coverage_interval_rows, text_bytes, "
+                "commit_files_rows, pull_requests_rows, pull_request_heads_rows, "
+                "pull_request_reviews_rows) VALUES (:d, :r, 1, 0, 0, 0, 0, 0, 0)"
+            ),
+            {"d": dev, "r": repo},
+        )
+        state = conn.execute(
+            text(
+                "SELECT manifests_status, manifests_head_sha FROM repository_sync_state"
+            )
+        ).one()
+        usage = conn.execute(
+            text(
+                "SELECT manifests_rows, manifest_dependency_rows "
+                "FROM repository_storage_usage"
+            )
+        ).one()
+    assert tuple(state) == ("never", None) and tuple(usage) == (0, 0)
+
+
+def test_rerunning_0008_on_an_adopted_database_is_harmless(engine):
+    command.upgrade(_config(), "head")
+    _seed_m1(engine)
+    before = _relation_oids(engine)
+
+    command.stamp(_config(), "0007")
+    command.upgrade(_config(), "head")
+
+    assert _revision(engine) == "0008"
+    assert _relation_oids(engine) == before
+    command.check(_config())
+
+
+def test_conflicting_manifests_table_is_refused_and_nothing_changes(engine):
+    command.upgrade(_config(), "0007")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE repository_manifests (id bigint PRIMARY KEY, "
+                "content text)"
+            )
+        )
+
+    with pytest.raises(CommandError, match="0008 refused: table repository_manif"):
+        command.upgrade(_config(), "head")
+
+    assert _revision(engine) == "0007"
+    assert "manifest_dependencies" not in inspect(engine).get_table_names()

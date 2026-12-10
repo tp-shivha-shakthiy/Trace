@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     # New commits discovered per repository per ingestion run (discovery and
     # detail share it). A budget, not a retention limit: stored commits stay.
     deep_commits_per_repo_run: int = 1000
+    # Pull requests stored or refreshed per repository per ingestion run
+    # (architecture decision 5). A budget, not a retention limit.
+    deep_pulls_per_repo_run: int = 500
     # New changed-file rows stored per repository per ingestion run
     # (architecture §7.1). A budget, not a retention limit: stored rows stay.
     # At least GitHub's 3,000-file ceiling, so any single commit fits a fresh

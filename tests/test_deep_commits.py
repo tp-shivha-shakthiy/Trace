@@ -18,7 +18,12 @@ from app.models import (
     CommitFile,
     Developer,
     IngestionCoverageInterval,
+    ManifestDependency,
+    PullRequest,
+    PullRequestHead,
+    PullRequestReview,
     Repository,
+    RepositoryManifest,
     RepositoryStorageUsage,
     RepositorySyncState,
     SyncJob,
@@ -275,6 +280,69 @@ async def _assert_counters_match(session_factory, owner_id: int) -> None:
                 )
             ).all()
         )
+        pull_counts = {}
+        for model, column in (
+            (PullRequest, "pull_requests_rows"),
+            (PullRequestHead, "pull_request_heads_rows"),
+            (PullRequestReview, "pull_request_reviews_rows"),
+            (RepositoryManifest, "manifests_rows"),
+            (ManifestDependency, "manifest_dependency_rows"),
+        ):
+            pull_counts[column] = dict(
+                (
+                    await session.execute(
+                        select(model.repository_id, func.count())
+                        .where(model.owner_id == owner_id)
+                        .group_by(model.repository_id)
+                    )
+                ).all()
+            )
+        pull_bytes = dict(
+            (
+                await session.execute(
+                    select(
+                        PullRequest.repository_id,
+                        func.sum(
+                            func.octet_length(PullRequest.title)
+                            + func.coalesce(func.octet_length(PullRequest.body), 0)
+                            + func.coalesce(func.octet_length(PullRequest.base_ref), 0)
+                            + func.coalesce(func.octet_length(PullRequest.head_ref), 0)
+                        ),
+                    )
+                    .where(PullRequest.owner_id == owner_id)
+                    .group_by(PullRequest.repository_id)
+                )
+            ).all()
+        )
+        manifest_bytes = dict(
+            (
+                await session.execute(
+                    select(
+                        RepositoryManifest.repository_id,
+                        func.sum(func.octet_length(RepositoryManifest.path)),
+                    )
+                    .where(RepositoryManifest.owner_id == owner_id)
+                    .group_by(RepositoryManifest.repository_id)
+                )
+            ).all()
+        )
+        dependency_bytes = dict(
+            (
+                await session.execute(
+                    select(
+                        ManifestDependency.repository_id,
+                        func.sum(
+                            func.octet_length(ManifestDependency.name)
+                            + func.coalesce(
+                                func.octet_length(ManifestDependency.version_spec), 0
+                            )
+                        ),
+                    )
+                    .where(ManifestDependency.owner_id == owner_id)
+                    .group_by(ManifestDependency.repository_id)
+                )
+            ).all()
+        )
         # A commit's files_stored equals its stored rows.
         mismatched = (
             await session.execute(
@@ -290,14 +358,23 @@ async def _assert_counters_match(session_factory, owner_id: int) -> None:
             )
         ).all()
     assert mismatched == []
-    for repository_id in set(commits) | set(intervals):
+    for repository_id in (
+        set(commits)
+        | set(intervals)
+        | set(pull_counts["pull_requests_rows"])
+        | set(pull_counts["manifests_rows"])
+    ):
         row = usage[repository_id]
+        for column, counts in pull_counts.items():
+            assert getattr(row, column) == counts.get(repository_id, 0), column
         assert row.commits_rows == commits.get(repository_id, 0)
         assert row.coverage_interval_rows == intervals.get(repository_id, 0)
         assert row.commit_files_rows == files.get(repository_id, 0)
         assert row.text_bytes == (text_bytes.get(repository_id) or 0) + (
             file_bytes.get(repository_id) or 0
-        )
+        ) + (pull_bytes.get(repository_id) or 0) + (
+            manifest_bytes.get(repository_id) or 0
+        ) + (dependency_bytes.get(repository_id) or 0)
 
 
 # --- first-time, repeated and incremental ingestion ------------------------
@@ -402,8 +479,14 @@ async def test_repeated_ingestion_adds_no_duplicates_and_fetches_nothing_again(
     assert len(await _commits(session_factory, owner)) == 40
     after = fake.counts() - before
     # Inventory walk and page-1 re-read, then one head check: nothing listed,
-    # no detail fetched again.
-    assert after == {"/user/repos": 2, f"/repos/{REPO}/commits/main": 1}
+    # no detail fetched again. The pull-request stream reads its first page
+    # to look for changes (none: the repository has no pull requests), and
+    # the manifest stream checks the head (unchanged: no tree, no blobs).
+    assert after == {
+        "/user/repos": 2,
+        f"/repos/{REPO}/commits/main": 2,
+        f"/repos/{REPO}/pulls": 1,
+    }
     (interval,) = await _intervals(session_factory, owner)
     assert (interval.range_start, interval.range_end) == (WINDOW_START, later)
     await _assert_counters_match(session_factory, owner)

@@ -39,9 +39,16 @@ APP_TABLES = {
     "repository_storage_usage",
     # M1.5.2 changed files (0006)
     "commit_files",
+    # M1.5.3 pull requests (0007)
+    "pull_requests",
+    "pull_request_heads",
+    "pull_request_reviews",
+    # M1.5.4 manifests (0008)
+    "repository_manifests",
+    "manifest_dependencies",
 }
 
-HEAD = "0006"
+HEAD = "0008"
 
 PRIMARY_KEYS = {table: ["id"] for table in APP_TABLES}
 PRIMARY_KEYS["repository_storage_usage"] = ["repository_id", "owner_id"]
@@ -78,6 +85,44 @@ UNIQUE_CONSTRAINTS = {
         "owner_id",
         "commit_id",
         "path_md5",
+    ],
+    ("pull_requests", "uq_pull_requests_number"): [
+        "owner_id",
+        "repository_id",
+        "number",
+    ],
+    ("pull_requests", "uq_pull_requests_id_owner_repository"): [
+        "id",
+        "owner_id",
+        "repository_id",
+    ],
+    ("pull_request_heads", "uq_pull_request_heads_sha"): [
+        "owner_id",
+        "pull_request_id",
+        "head_sha",
+    ],
+    ("pull_request_reviews", "uq_pull_request_reviews_github_id"): [
+        "owner_id",
+        "pull_request_id",
+        "github_id",
+    ],
+    ("repository_manifests", "uq_repository_manifests_path_blob"): [
+        "owner_id",
+        "repository_id",
+        "path",
+        "blob_sha",
+    ],
+    ("repository_manifests", "uq_repository_manifests_id_owner_repository"): [
+        "id",
+        "owner_id",
+        "repository_id",
+    ],
+    ("manifest_dependencies", "uq_manifest_dependencies_entry"): [
+        "owner_id",
+        "manifest_id",
+        "ecosystem",
+        "name",
+        "scope",
     ],
 }
 
@@ -124,6 +169,18 @@ INDEXES = {
         ["owner_id", "repository_id"],
         False,
     ),
+    ("pull_requests", "ix_pull_requests_reviews_pending"): (
+        ["owner_id", "repository_id", "gh_updated_at"],
+        False,
+    ),
+    ("repository_manifests", "uq_repository_manifests_current_path"): (
+        ["owner_id", "repository_id", "path"],
+        True,
+    ),
+    ("manifest_dependencies", "ix_manifest_dependencies_name"): (
+        ["owner_id", "ecosystem", "name"],
+        False,
+    ),
 }
 
 # Partial indexes: name -> predicate fragment that must appear in indexdef.
@@ -132,6 +189,8 @@ PARTIAL_INDEXES = {
     "uq_sync_jobs_one_active_deep_per_owner": "kind)::text = 'deep'",
     "ix_commits_detail_pending": "detail_status)::text = 'pending'",
     "ix_commits_files_pending": "files_status)::text = 'pending'",
+    "ix_pull_requests_reviews_pending": "reviews_status)::text = 'pending'",
+    "uq_repository_manifests_current_path": "WHERE is_current",
 }
 
 # (table, name) -> (column, referred table, ON DELETE). Exactly one per column:
@@ -193,10 +252,15 @@ _JOB_FKS = {
         "run_job_id",
         "last_pass_job_id",
         "file_budget_exhausted_job_id",
+        "pulls_listed_job_id",
     ],
     "commits": ["files_status_job_id", "first_seen_job_id", "last_seen_job_id"],
     "ingestion_coverage_intervals": ["job_id"],
     "commit_files": ["first_seen_job_id"],
+    "pull_requests": ["first_seen_job_id", "last_seen_job_id"],
+    "pull_request_heads": ["first_seen_job_id"],
+    "pull_request_reviews": ["first_seen_job_id"],
+    "repository_manifests": ["first_seen_job_id"],
 }
 DEEP_FOREIGN_KEYS = {
     **{
@@ -212,6 +276,11 @@ DEEP_FOREIGN_KEYS = {
             "ingestion_coverage_intervals",
             "repository_storage_usage",
             "commit_files",
+            "pull_requests",
+            "pull_request_heads",
+            "pull_request_reviews",
+            "repository_manifests",
+            "manifest_dependencies",
         )
     },
     **{
@@ -227,7 +296,29 @@ DEEP_FOREIGN_KEYS = {
             "ingestion_coverage_intervals",
             "repository_storage_usage",
             "commit_files",
+            "pull_requests",
+            "pull_request_heads",
+            "pull_request_reviews",
+            "repository_manifests",
+            "manifest_dependencies",
         )
+    },
+    # A dependency's owner and repository are its manifest's.
+    ("manifest_dependencies", "fk_manifest_dependencies_manifest"): (
+        ["manifest_id", "owner_id", "repository_id"],
+        "repository_manifests",
+        ["id", "owner_id", "repository_id"],
+        "CASCADE",
+    ),
+    # A head's or review's owner and repository are its pull request's.
+    **{
+        (table, f"fk_{table}_pull_request"): (
+            ["pull_request_id", "owner_id", "repository_id"],
+            "pull_requests",
+            ["id", "owner_id", "repository_id"],
+            "CASCADE",
+        )
+        for table in ("pull_request_heads", "pull_request_reviews")
     },
     # A file row's owner and repository are its commit's.
     ("commit_files", "fk_commit_files_commit"): (
@@ -286,6 +377,30 @@ SERVER_DEFAULTS = {
     ("repository_storage_usage", "commit_files_rows"): "0",
     ("commit_files", "id"): "nextval('commit_files_id_seq'::regclass)",
     ("commit_files", "first_seen_at"): "now()",
+    ("repository_sync_state", "pulls_status"): "'never'::character varying",
+    ("repository_sync_state", "run_pulls_used"): "0",
+    ("repository_storage_usage", "pull_requests_rows"): "0",
+    ("repository_storage_usage", "pull_request_heads_rows"): "0",
+    ("repository_storage_usage", "pull_request_reviews_rows"): "0",
+    ("repository_sync_state", "manifests_status"): "'never'::character varying",
+    ("repository_storage_usage", "manifests_rows"): "0",
+    ("repository_storage_usage", "manifest_dependency_rows"): "0",
+    **{
+        (table, column): default
+        for table in (
+            "pull_requests",
+            "pull_request_heads",
+            "pull_request_reviews",
+            "repository_manifests",
+        )
+        for column, default in (
+            ("id", f"nextval('{table}_id_seq'::regclass)"),
+            ("first_seen_at", "now()"),
+        )
+    },
+    ("manifest_dependencies", "id"): (
+        "nextval('manifest_dependencies_id_seq'::regclass)"
+    ),
 }
 
 

@@ -150,6 +150,8 @@ class DeepSyncService:
             detail_max_attempts=settings.deep_detail_max_attempts,
             detail_retry_after=timedelta(days=settings.deep_detail_retry_days),
             file_budget=settings.deep_file_rows_per_repo_run,
+            pull_budget=settings.deep_pulls_per_repo_run,
+            developer_github_id=owner.github_id,
             deadline_passed=lambda: self._monotonic() >= slice_end,
         )
         try:
