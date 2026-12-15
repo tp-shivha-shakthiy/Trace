@@ -935,12 +935,21 @@ async def test_repository_deleted_and_recreated_with_same_name(session_factory):
         _github(make_github_handler(repos=recreated)), session_factory
     ).run("octocat")
 
+    # Identity is the GitHub id: the deleted repository's row is kept, marked
+    # superseded, under its last-known name. Two rows therefore share
+    # "octocat/repo-0", so key by github_id (unique per owner); keying by name
+    # would keep whichever row an unordered SELECT happened to return last.
     async with session_factory() as session:
         rows = {
-            r.full_name: r.github_id for r in await session.scalars(select(Repository))
+            r.github_id: (r.full_name, r.name_superseded_at is not None)
+            for r in await session.scalars(select(Repository))
         }
-    assert rows == {"octocat/repo-0": 555, "octocat/repo-1": 101}
-    # Activity history is kept even though the old repository row is gone.
+    assert rows == {
+        100: ("octocat/repo-0", True),
+        555: ("octocat/repo-0", False),
+        101: ("octocat/repo-1", False),
+    }
+    # Activity history is kept.
     assert await _count(session_factory, GithubEvent) == 4
 
 
