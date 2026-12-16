@@ -188,3 +188,150 @@ class DeveloperListItemResponse(BaseModel):
     total_events: int
     last_synced_at: datetime | None
     is_demo: bool = False
+
+# --- M2.1 Backend/API Engineering evidence assessment ------------------------
+# GET /api/v1/me/assessments/backend (owner only). Evidence items carry stable
+# ids that signals and technologies reference, so a client (e.g. an Evidence
+# Explorer) can trace every signal to its records and their GitHub sources.
+
+
+class AssessmentPeriodResponse(BaseModel):
+    start: datetime | None
+    end: datetime | None
+
+
+class AssessmentOverallPeriodResponse(AssessmentPeriodResponse):
+    history_days: int
+
+
+class AssessmentSyncResponse(BaseModel):
+    # none | queued | paused | running | succeeded | interrupted | failed
+    state: str
+    job_id: str | None
+    created_at: datetime | None
+    finished_at: datetime | None
+    deep_incomplete: bool | None
+    paused_reason: str | None
+    provisional: bool
+
+
+class AssessmentCaveatResponse(BaseModel):
+    # commits | changed_files | pulls | reviews | manifests
+    stream: str
+    repository: str
+    issue: str
+
+
+class AssessmentSignalResponse(BaseModel):
+    # frameworks | api | persistence | testing | pull_requests | ownership
+    key: str
+    title: str
+    # strong | moderate | limited | insufficient (implementation signals only)
+    strength: str | None
+    # observed_dependency | authored_manifest_change | corroborated_usage
+    # (frameworks signal only)
+    level: str | None
+    summary: str
+    why: str
+    metrics: dict[str, int]
+    period: AssessmentPeriodResponse
+    evidence_ids: list[str]
+    evidence_total: int
+    # Merged authored pull requests linked to the evidence; never raise strength.
+    corroboration_ids: list[str]
+    streams: list[str]
+    caveats: list[AssessmentCaveatResponse]
+    cannot_infer: list[str]
+
+
+class AssessmentTechnologyRepositoryResponse(BaseModel):
+    repository: str
+    level: str
+    dependency_ids: list[str]
+    manifest_change_ids: list[str]
+    usage_ids: list[str]
+
+
+class AssessmentTechnologyResponse(BaseModel):
+    key: str
+    label: str
+    kind: str
+    level: str
+    level_explanation: str
+    repositories: list[AssessmentTechnologyRepositoryResponse]
+
+
+class AssessmentEvidenceResponse(BaseModel):
+    id: str
+    # commit_file | manifest_dependency | pull_request | review
+    type: str
+    # authored | reviewed | observed
+    relation: str
+    repository: str
+    repository_id: int
+    sha: str | None
+    path: str | None
+    change_status: str | None
+    occurred_at: datetime | None
+    url: str | None
+    rules: list[str]
+    explanations: list[str]
+    shared_sha_repositories: list[str]
+    number: int | None
+    title: str | None
+    state: str | None
+
+
+class AssessmentExcludedResponse(BaseModel):
+    id: str
+    # commit | commit_file
+    type: str
+    repository: str
+    sha: str
+    path: str | None
+    reason: str
+    detail: str | None
+    url: str | None
+    committed_at: datetime | None
+
+
+class AssessmentOwnershipResponse(BaseModel):
+    repository: str
+    is_fork: bool
+    is_private: bool
+    authored_paths: dict[str, int]
+    authored_commits: int
+    first_authored_at: datetime | None
+    last_authored_at: datetime | None
+    shared_sha_repositories: list[str]
+
+
+class AssessmentCoverageResponse(BaseModel):
+    """One repository's coverage, one independent block per stream."""
+
+    repository: str
+    selection_status: str | None
+    commits: dict
+    changed_files: dict
+    pulls: dict
+    reviews: dict
+    manifests: dict
+
+
+class BackendAssessmentResponse(BaseModel):
+    developer: str
+    rules_version: str
+    # not_available | insufficient_evidence | assessed
+    assessment_status: str
+    provisional: bool
+    sync: AssessmentSyncResponse
+    period: AssessmentOverallPeriodResponse
+    coverage: list[AssessmentCoverageResponse]
+    signals: list[AssessmentSignalResponse]
+    technologies: list[AssessmentTechnologyResponse]
+    evidence: list[AssessmentEvidenceResponse]
+    excluded: list[AssessmentExcludedResponse]
+    excluded_total: int
+    excluded_by_reason: dict[str, int]
+    ownership: list[AssessmentOwnershipResponse]
+    limitations: list[str]
