@@ -1,0 +1,2271 @@
+"""M2.1 Backend/API Engineering evidence assessment (deterministic rules).
+
+Reads the M1.5 deep-sync records of the signed-in developer's own partition
+(``owner_id == developer_id == current user``) and explains which of them are
+evidence of Backend/API engineering work, how well supported each signal is,
+and what the records cannot show. Nothing is written; no ingested evidence is
+copied anywhere. The same records always give the same answer.
+
+Evidence principles:
+
+* Direct implementation evidence (changed files of the developer's own
+  commits) outranks a manifest declaring a dependency. A dependency alone is
+  only *observed*.
+* Commit counts, line counts, popularity and activity frequency are never
+  used as a measure. Strength counts distinct ``(repository, path)`` pairs
+  and distinct ``(repository, sha)`` commits.
+* Only the developer's own commits are stored, so nothing about other
+  contributors' work is attributed to them. Every evidence item says whether
+  it was *authored*, *reviewed* or merely *observed*.
+* Evidence identity always includes the repository; the same SHA in two
+  repositories (a fork) is two items, and forks cannot double a signal.
+* Strength is ``limited`` / ``moderate`` / ``strong`` / ``insufficient``: how
+  well the stored records support a signal, never a proficiency level.
+
+The pure part (``classify_path``, ``commit_exclusion``, ``assess``) takes
+plain records and is tested without a database; ``build_backend_assessment``
+loads the records and the stream-specific coverage.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import (
+    FILES_COMPLETE,
+    FILES_EXCLUDED,
+    FILES_NOT_APPLICABLE,
+    FILES_PENDING,
+    FILES_UNAVAILABLE,
+    JOB_KIND_DEEP,
+    PARSE_PARSED,
+    PARSE_PRESENCE_ONLY,
+    REVIEWS_COMPLETE,
+    REVIEWS_PENDING,
+    REVIEWS_UNAVAILABLE,
+    Commit,
+    CommitFile,
+    Developer,
+    ManifestDependency,
+    PullRequest,
+    PullRequestHead,
+    PullRequestReview,
+    Repository,
+    RepositoryManifest,
+    RepositorySyncState,
+    SyncJob,
+)
+from app.services.deep.coverage import repository_commit_coverage
+
+RULES_VERSION = "m2.1-backend-1"
+
+# Per-signal evidence list cap (totals are always reported in full).
+EVIDENCE_CAP = 50
+EXCLUDED_CAP = 100
+
+STRENGTH_STRONG = "strong"
+STRENGTH_MODERATE = "moderate"
+STRENGTH_LIMITED = "limited"
+STRENGTH_INSUFFICIENT = "insufficient"
+_STRENGTH_ORDER = {
+    STRENGTH_INSUFFICIENT: 0,
+    STRENGTH_LIMITED: 1,
+    STRENGTH_MODERATE: 2,
+    STRENGTH_STRONG: 3,
+}
+
+# Thresholds (distinct (repository, path) pairs; distinct (repository, sha)).
+MODERATE_MIN_PATHS = 3
+MODERATE_MIN_COMMITS = 2
+STRONG_MIN_INDEPENDENT_REPOSITORIES = 2
+
+LEVEL_OBSERVED = "observed_dependency"
+LEVEL_AUTHORED_MANIFEST = "authored_manifest_change"
+LEVEL_CORROBORATED = "corroborated_usage"
+_LEVEL_ORDER = {LEVEL_OBSERVED: 0, LEVEL_AUTHORED_MANIFEST: 1, LEVEL_CORROBORATED: 2}
+
+RELATION_AUTHORED = "authored"
+RELATION_REVIEWED = "reviewed"
+RELATION_OBSERVED = "observed"
+
+CATEGORY_API = "api"
+CATEGORY_PERSISTENCE = "persistence"
+CATEGORY_TESTING = "testing"
+IMPLEMENTATION_CATEGORIES = (CATEGORY_API, CATEGORY_PERSISTENCE, CATEGORY_TESTING)
+
+KIND_WEB = "web_framework"
+KIND_API_TOOLING = "api_tooling"
+KIND_ORM = "orm"
+KIND_MIGRATIONS = "migrations"
+KIND_DB_DRIVER = "db_driver"
+KIND_TEST = "test_framework"
+# Which dependency kinds support classifying a path into a category.
+CATEGORY_SUPPORT_KINDS = {
+    CATEGORY_API: frozenset({KIND_WEB, KIND_API_TOOLING}),
+    CATEGORY_PERSISTENCE: frozenset({KIND_ORM, KIND_MIGRATIONS, KIND_DB_DRIVER}),
+    CATEGORY_TESTING: frozenset({KIND_TEST}),
+}
+BACKEND_KINDS = frozenset(
+    {KIND_WEB, KIND_API_TOOLING, KIND_ORM, KIND_MIGRATIONS, KIND_DB_DRIVER}
+)
+
+# Review states that are a review the developer submitted.
+REVIEW_STATES_COUNTED = frozenset({"APPROVED", "CHANGES_REQUESTED", "COMMENTED"})
+
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+# ------------------------------------------------------------------ records
+
+
+@dataclass(frozen=True)
+class RepoRec:
+    id: int
+    full_name: str
+    html_url: str | None = None
+    is_private: bool = False
+    is_fork: bool = False
+    name_superseded: bool = False
+
+
+@dataclass(frozen=True)
+class CommitRec:
+    repository_id: int
+    sha: str
+    committed_at: datetime
+    parent_shas: tuple[str, ...] | None
+    author_github_id: int | None
+    html_url: str | None = None
+    files_status: str = FILES_COMPLETE
+
+
+@dataclass(frozen=True)
+class FileRec:
+    repository_id: int
+    sha: str
+    path: str
+    status: str
+    additions: int | None = None
+    deletions: int | None = None
+    is_binary: bool | None = None
+    previous_path: str | None = None
+
+
+@dataclass(frozen=True)
+class ManifestRec:
+    id: int
+    repository_id: int
+    path: str
+    manifest_type: str
+    parse_status: str
+    commit_sha: str
+
+
+@dataclass(frozen=True)
+class DepRec:
+    manifest_id: int
+    repository_id: int
+    ecosystem: str
+    name: str
+    scope: str = "dependencies"
+
+
+@dataclass(frozen=True)
+class PullRec:
+    repository_id: int
+    number: int
+    title: str
+    developer_authored: bool
+    state: str
+    created_at: datetime
+    merged_at: datetime | None
+    head_shas: tuple[str, ...] = ()
+    author_login: str | None = None
+
+
+@dataclass(frozen=True)
+class ReviewRec:
+    repository_id: int
+    pull_number: int
+    github_id: int
+    state: str
+    submitted_at: datetime | None
+    pull_title: str = ""
+    pull_author_login: str | None = None
+    pull_developer_authored: bool = False
+
+
+@dataclass
+class Inputs:
+    developer_github_id: int | None
+    repositories: list[RepoRec] = field(default_factory=list)
+    commits: list[CommitRec] = field(default_factory=list)
+    files: list[FileRec] = field(default_factory=list)
+    manifests: list[ManifestRec] = field(default_factory=list)
+    dependencies: list[DepRec] = field(default_factory=list)
+    pulls: list[PullRec] = field(default_factory=list)
+    reviews: list[ReviewRec] = field(default_factory=list)
+
+
+# ------------------------------------------------------------ path rules
+
+# Directories whose contents are vendored, generated or build output.
+EXCLUDED_DIRS = frozenset(
+    {
+        "node_modules",
+        "vendor",
+        "third_party",
+        "third-party",
+        "dist",
+        "build",
+        ".venv",
+        "venv",
+        "site-packages",
+        "__pycache__",
+        ".next",
+        "bower_components",
+        "target",
+        "coverage",
+        ".tox",
+        ".mypy_cache",
+    }
+)
+LOCK_FILES = frozenset(
+    {
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "pipfile.lock",
+        "cargo.lock",
+        "go.sum",
+        "composer.lock",
+        "gemfile.lock",
+        "uv.lock",
+        "npm-shrinkwrap.json",
+    }
+)
+GENERATED_SUFFIXES = (".min.js", ".min.css", "_pb2.py", "_pb2_grpc.py", ".pb.go")
+# Directories that hold frontend code (no backend classification).
+FRONTEND_DIRS = frozenset({"frontend", "client", "components", "public", "static"})
+
+# Language family of a backend source file, by extension.
+FAMILY_BY_EXTENSION = {
+    ".py": "python",
+    ".js": "node",
+    ".mjs": "node",
+    ".cjs": "node",
+    ".ts": "node",
+    ".go": "go",
+    ".java": "jvm",
+    ".kt": "jvm",
+    ".scala": "jvm",
+    ".rb": "ruby",
+    ".php": "php",
+    ".rs": "rust",
+    ".cs": "dotnet",
+}
+NEUTRAL = "neutral"  # schema/spec files that belong to no one language
+
+# Manifest type -> the language family whose dependencies it declares.
+# Constraints files only pin versions and are not declarations; container,
+# CI and infrastructure manifests do not define a code project's scope.
+MANIFEST_FAMILY = {
+    "requirements": "python",
+    "pyproject": "python",
+    "pipfile": "python",
+    "conda": "python",
+    "npm": "node",
+    "gomod": "go",
+    "maven": "jvm",
+    "gradle": "jvm",
+    "gemfile": "ruby",
+    "composer": "php",
+    "cargo": "rust",
+}
+
+API_DIRS = frozenset(
+    {
+        "routes",
+        "routers",
+        "router",
+        "api",
+        "apis",
+        "controllers",
+        "controller",
+        "handlers",
+        "endpoints",
+        "resolvers",
+    }
+)
+API_FILENAMES = frozenset(
+    {
+        "urls.py",
+        "views.py",
+        "routes.py",
+        "router.py",
+        "routers.py",
+        "api.py",
+        "endpoints.py",
+        "handlers.py",
+        "routes.rb",
+    }
+)
+API_NAME_RE = re.compile(
+    r"(controller\.(java|kt|cs|php|ts|js)$)|(\.(controller|routes?|resolver)"
+    r"\.(ts|js)$)|(handlers?\.go$)",
+)
+API_SPEC_RE = re.compile(
+    r"(^|/)(openapi|swagger)[^/]*\.(ya?ml|json)$|\.(proto|graphql|gql)$"
+)
+
+PERSISTENCE_DIRS = frozenset(
+    {
+        "migrations",
+        "migration",
+        "alembic",
+        "models",
+        "entities",
+        "entity",
+        "repositories",
+        "repository",
+        "dao",
+        "db",
+        "database",
+        "prisma",
+    }
+)
+PERSISTENCE_FILENAMES = frozenset(
+    {"models.py", "database.py", "db.py", "schema.prisma", "alembic.ini"}
+)
+PERSISTENCE_NAME_RE = re.compile(
+    r"((repository|entity|dao)\.(java|kt|cs)$)|(\.(entity|model)\.(ts|js)$)"
+    r"|(^(ormconfig|knexfile)\.)"
+)
+
+TEST_NAME_RE = re.compile(
+    r"(^test_.*\.py$)|(_test\.py$)|(^conftest\.py$)|(_test\.go$)"
+    r"|(\.(test|spec)\.(ts|js|mjs|cjs)$)|((tests?|it)\.(java|kt)$)"
+    r"|(_spec\.rb$)|(_test\.rb$)|(test\.php$)|(tests\.cs$)"
+)
+TEST_DIRS = frozenset({"tests", "test", "__tests__", "spec"})
+
+
+@dataclass(frozen=True)
+class PathClass:
+    family: str | None  # language family, NEUTRAL, or None (not backend)
+    categories: frozenset[str]
+    rules: tuple[str, ...]  # rule ids, in a fixed order
+    excluded_reason: str | None = None
+
+
+def _split(path: str) -> tuple[list[str], str]:
+    parts = path.split("/")
+    return parts[:-1], parts[-1]
+
+
+def path_family(path: str) -> str | None:
+    directories, name = _split(path)
+    lower = name.lower()
+    if API_SPEC_RE.search(path.lower()) or lower.endswith(".sql"):
+        return NEUTRAL
+    if lower == "schema.prisma":
+        return NEUTRAL
+    for ext, family in FAMILY_BY_EXTENSION.items():
+        if lower.endswith(ext):
+            return family
+    return None
+
+
+def classify_path(path: str) -> PathClass:
+    """Backend categories of a repository path, by path conventions only.
+
+    A path says what a file is *likely* for; the file's contents are never
+    stored, so a classification is a convention match, not a proof.
+    """
+    directories, name = _split(path)
+    lower_dirs = [d.lower() for d in directories]
+    lower = name.lower()
+    if (
+        set(lower_dirs) & EXCLUDED_DIRS
+        or lower in LOCK_FILES
+        or lower.endswith(GENERATED_SUFFIXES)
+    ):
+        return PathClass(None, frozenset(), (), "vendored_or_generated")
+    family = path_family(path)
+    if family is None or set(lower_dirs) & FRONTEND_DIRS:
+        return PathClass(None, frozenset(), ())
+    dirset = set(lower_dirs)
+    categories: set[str] = set()
+    rules: list[str] = []
+
+    is_test = family != NEUTRAL and (
+        bool(TEST_NAME_RE.search(lower))
+        or bool(dirset & TEST_DIRS)
+        or "/src/test/" in f"/{path}"
+    )
+    if is_test:
+        # A test file is testing evidence only, whatever directory it is in.
+        categories.add(CATEGORY_TESTING)
+        rules.append("testing:test_file_convention")
+        return PathClass(family, frozenset(categories), tuple(rules))
+
+    if family == NEUTRAL:
+        if API_SPEC_RE.search(path.lower()):
+            categories.add(CATEGORY_API)
+            rules.append("api:interface_definition")
+        if lower.endswith(".sql") or lower == "schema.prisma":
+            categories.add(CATEGORY_PERSISTENCE)
+            rules.append("persistence:schema_or_sql")
+        return PathClass(family, frozenset(categories), tuple(rules))
+
+    if dirset & API_DIRS:
+        categories.add(CATEGORY_API)
+        rules.append("api:api_directory")
+    if lower in API_FILENAMES or API_NAME_RE.search(lower):
+        categories.add(CATEGORY_API)
+        rules.append("api:api_filename")
+    if dirset & PERSISTENCE_DIRS:
+        categories.add(CATEGORY_PERSISTENCE)
+        rules.append("persistence:persistence_directory")
+    if lower in PERSISTENCE_FILENAMES or PERSISTENCE_NAME_RE.search(lower):
+        categories.add(CATEGORY_PERSISTENCE)
+        rules.append("persistence:persistence_filename")
+    return PathClass(family, frozenset(categories), tuple(rules))
+
+
+RULE_EXPLANATIONS = {
+    "api:api_directory": (
+        "Backend source file in a directory conventionally used for request "
+        "handling (routes, routers, api, controllers, handlers, endpoints, "
+        "resolvers)."
+    ),
+    "api:api_filename": (
+        "File name conventionally used for routing or request handlers "
+        "(e.g. urls.py, views.py, routes.py, *Controller.java, *.controller.ts)."
+    ),
+    "api:interface_definition": (
+        "API interface definition (OpenAPI/Swagger, protobuf or GraphQL schema)."
+    ),
+    "persistence:persistence_directory": (
+        "Backend source file in a directory conventionally used for data "
+        "access or schema changes (migrations, models, entities, "
+        "repositories, db)."
+    ),
+    "persistence:persistence_filename": (
+        "File name conventionally used for data models or database access "
+        "(e.g. models.py, database.py, *Repository.java, *.entity.ts)."
+    ),
+    "persistence:schema_or_sql": "SQL file or Prisma schema.",
+    "testing:test_file_convention": (
+        "Test file by naming or directory convention (e.g. test_*.py, "
+        "*_test.go, *.test.ts, src/test/)."
+    ),
+    "manifest:authored_change": (
+        "You authored a change to this dependency manifest. Patches are not "
+        "stored, so which lines changed is unknown."
+    ),
+}
+
+
+# ------------------------------------------------------ dependency catalogue
+
+
+@dataclass(frozen=True)
+class Technology:
+    key: str
+    label: str
+    kind: str
+    ecosystems: frozenset[str]
+    names: frozenset[str]
+    prefixes: tuple[str, ...] = ()
+    # Path conventions specific to this technology; a technology without
+    # one can never reach corroborated_usage.
+    usage: re.Pattern[str] | None = None
+    usage_explanation: str | None = None
+
+
+def _t(
+    key: str,
+    label: str,
+    kind: str,
+    ecosystems: Iterable[str],
+    names: Iterable[str],
+    *,
+    prefixes: tuple[str, ...] = (),
+    usage: str | None = None,
+    usage_explanation: str | None = None,
+) -> Technology:
+    return Technology(
+        key=key,
+        label=label,
+        kind=kind,
+        ecosystems=frozenset(ecosystems),
+        names=frozenset(names),
+        prefixes=prefixes,
+        usage=re.compile(usage) if usage else None,
+        usage_explanation=usage_explanation,
+    )
+
+
+PY = ("pypi", "conda")
+TECHNOLOGIES: tuple[Technology, ...] = (
+    # Python
+    _t("fastapi", "FastAPI", KIND_WEB, PY, ["fastapi"]),
+    _t(
+        "django",
+        "Django",
+        KIND_WEB,
+        PY,
+        ["django"],
+        usage=r"(^|/)urls\.py$|(^|/)migrations/\d{4}_[^/]*\.py$",
+        usage_explanation="Django URL configuration or numbered migration.",
+    ),
+    _t("flask", "Flask", KIND_WEB, PY, ["flask"]),
+    _t("starlette", "Starlette", KIND_WEB, PY, ["starlette"]),
+    _t("tornado", "Tornado", KIND_WEB, PY, ["tornado"]),
+    _t("falcon", "Falcon", KIND_WEB, PY, ["falcon"]),
+    _t("sanic", "Sanic", KIND_WEB, PY, ["sanic"]),
+    _t("litestar", "Litestar", KIND_WEB, PY, ["litestar"]),
+    _t(
+        "drf",
+        "Django REST framework",
+        KIND_API_TOOLING,
+        PY,
+        ["djangorestframework"],
+        usage=r"(^|/)serializers\.py$",
+        usage_explanation="Django REST framework serializers module.",
+    ),
+    _t("sqlalchemy", "SQLAlchemy", KIND_ORM, PY, ["sqlalchemy", "sqlmodel"]),
+    _t("peewee", "Peewee", KIND_ORM, PY, ["peewee"]),
+    _t("tortoise", "Tortoise ORM", KIND_ORM, PY, ["tortoise-orm"]),
+    _t(
+        "alembic",
+        "Alembic",
+        KIND_MIGRATIONS,
+        PY,
+        ["alembic"],
+        usage=r"(^|/)alembic\.ini$|(^|/)(alembic|migrations)/(env\.py|versions/[^/]+\.py)$",
+        usage_explanation="Alembic configuration, environment or revision file.",
+    ),
+    _t(
+        "psycopg",
+        "psycopg / asyncpg",
+        KIND_DB_DRIVER,
+        PY,
+        [
+            "psycopg",
+            "psycopg2",
+            "psycopg2-binary",
+            "asyncpg",
+            "pymysql",
+            "mysqlclient",
+            "aiosqlite",
+        ],
+    ),
+    _t(
+        "pytest",
+        "pytest",
+        KIND_TEST,
+        PY,
+        ["pytest"],
+        usage=r"(^|/)conftest\.py$|(^|/)pytest\.ini$",
+        usage_explanation="pytest configuration or fixture module (conftest.py).",
+    ),
+    # Node
+    _t("express", "Express", KIND_WEB, ["npm"], ["express"]),
+    _t("fastify", "Fastify", KIND_WEB, ["npm"], ["fastify"]),
+    _t("koa", "Koa", KIND_WEB, ["npm"], ["koa"]),
+    _t("hapi", "hapi", KIND_WEB, ["npm"], ["@hapi/hapi"]),
+    _t("hono", "Hono", KIND_WEB, ["npm"], ["hono"]),
+    _t(
+        "nestjs",
+        "NestJS",
+        KIND_WEB,
+        ["npm"],
+        ["@nestjs/core"],
+        usage=r"\.(controller|module)\.ts$",
+        usage_explanation="NestJS controller or module file.",
+    ),
+    _t(
+        "apollo",
+        "Apollo Server",
+        KIND_API_TOOLING,
+        ["npm"],
+        ["@apollo/server", "apollo-server", "apollo-server-express"],
+        usage=r"\.(graphql|gql)$",
+        usage_explanation="GraphQL schema file.",
+    ),
+    _t(
+        "prisma",
+        "Prisma",
+        KIND_ORM,
+        ["npm"],
+        ["prisma", "@prisma/client"],
+        usage=r"(^|/)schema\.prisma$|(^|/)prisma/migrations/",
+        usage_explanation="Prisma schema or Prisma migration.",
+    ),
+    _t(
+        "typeorm",
+        "TypeORM",
+        KIND_ORM,
+        ["npm"],
+        ["typeorm"],
+        usage=r"\.entity\.(ts|js)$|(^|/)ormconfig\.",
+        usage_explanation="TypeORM entity or ormconfig file.",
+    ),
+    _t(
+        "sequelize",
+        "Sequelize",
+        KIND_ORM,
+        ["npm"],
+        ["sequelize"],
+        usage=r"(^|/)\.sequelizerc$",
+        usage_explanation="Sequelize CLI configuration.",
+    ),
+    _t(
+        "knex",
+        "Knex",
+        KIND_MIGRATIONS,
+        ["npm"],
+        ["knex"],
+        usage=r"(^|/)knexfile\.(js|ts)$",
+        usage_explanation="Knex configuration file.",
+    ),
+    _t("mongoose", "Mongoose", KIND_ORM, ["npm"], ["mongoose"]),
+    _t("node-pg", "node-postgres / mysql2", KIND_DB_DRIVER, ["npm"], ["pg", "mysql2"]),
+    _t(
+        "jest",
+        "Jest",
+        KIND_TEST,
+        ["npm"],
+        ["jest"],
+        usage=r"(^|/)jest\.config\.[^/]+$",
+        usage_explanation="Jest configuration file.",
+    ),
+    _t(
+        "vitest",
+        "Vitest",
+        KIND_TEST,
+        ["npm"],
+        ["vitest"],
+        usage=r"(^|/)vitest\.config\.[^/]+$",
+        usage_explanation="Vitest configuration file.",
+    ),
+    _t(
+        "mocha",
+        "Mocha",
+        KIND_TEST,
+        ["npm"],
+        ["mocha"],
+        usage=r"(^|/)\.mocharc(\.[^/]+)?$",
+        usage_explanation="Mocha configuration file.",
+    ),
+    _t("supertest", "SuperTest", KIND_TEST, ["npm"], ["supertest"]),
+    # Go
+    _t("gin", "Gin", KIND_WEB, ["go"], [], prefixes=("github.com/gin-gonic/gin",)),
+    _t("echo", "Echo", KIND_WEB, ["go"], [], prefixes=("github.com/labstack/echo",)),
+    _t("chi", "chi", KIND_WEB, ["go"], [], prefixes=("github.com/go-chi/chi",)),
+    _t("fiber", "Fiber", KIND_WEB, ["go"], [], prefixes=("github.com/gofiber/fiber",)),
+    _t("gorm", "GORM", KIND_ORM, ["go"], [], prefixes=("gorm.io/gorm",)),
+    _t(
+        "go-pg-driver",
+        "pgx / pq",
+        KIND_DB_DRIVER,
+        ["go"],
+        [],
+        prefixes=("github.com/jackc/pgx", "github.com/lib/pq"),
+    ),
+    _t(
+        "golang-migrate",
+        "golang-migrate",
+        KIND_MIGRATIONS,
+        ["go"],
+        [],
+        prefixes=("github.com/golang-migrate/migrate",),
+        usage=r"(^|/)migrations/[^/]+\.(up|down)\.sql$",
+        usage_explanation="golang-migrate up/down migration file.",
+    ),
+    _t(
+        "testify",
+        "testify",
+        KIND_TEST,
+        ["go"],
+        [],
+        prefixes=("github.com/stretchr/testify",),
+    ),
+    # JVM (Maven names are groupId:artifactId)
+    _t(
+        "spring-web",
+        "Spring Boot (web)",
+        KIND_WEB,
+        ["maven"],
+        [
+            "org.springframework.boot:spring-boot-starter-web",
+            "org.springframework.boot:spring-boot-starter-webflux",
+        ],
+        usage=r"controller\.(java|kt)$",
+        usage_explanation="Spring controller class by naming convention.",
+    ),
+    _t(
+        "spring-data-jpa",
+        "Spring Data JPA",
+        KIND_ORM,
+        ["maven"],
+        ["org.springframework.boot:spring-boot-starter-data-jpa"],
+        usage=r"repository\.(java|kt)$",
+        usage_explanation="Spring Data repository interface by naming convention.",
+    ),
+    _t(
+        "hibernate",
+        "Hibernate",
+        KIND_ORM,
+        ["maven"],
+        ["org.hibernate:hibernate-core", "org.hibernate.orm:hibernate-core"],
+    ),
+    _t(
+        "flyway",
+        "Flyway",
+        KIND_MIGRATIONS,
+        ["maven"],
+        ["org.flywaydb:flyway-core"],
+        usage=r"(^|/)db/migration/V[^/]*__[^/]+\.sql$",
+        usage_explanation="Flyway versioned migration (V<n>__name.sql).",
+    ),
+    _t(
+        "junit",
+        "JUnit",
+        KIND_TEST,
+        ["maven"],
+        [
+            "junit:junit",
+            "org.junit.jupiter:junit-jupiter",
+            "org.junit.jupiter:junit-jupiter-api",
+        ],
+        usage=r"(^|/)src/test/.+\.(java|kt)$",
+        usage_explanation="Test source under src/test/.",
+    ),
+    # PHP
+    _t(
+        "laravel",
+        "Laravel",
+        KIND_WEB,
+        ["packagist"],
+        ["laravel/framework"],
+        usage=r"(^|/)routes/(api|web)\.php$|(^|/)database/migrations/[^/]+\.php$",
+        usage_explanation="Laravel route file or migration.",
+    ),
+    _t("symfony", "Symfony", KIND_WEB, ["packagist"], ["symfony/framework-bundle"]),
+    _t(
+        "phpunit",
+        "PHPUnit",
+        KIND_TEST,
+        ["packagist"],
+        ["phpunit/phpunit"],
+        usage=r"(^|/)phpunit\.xml(\.dist)?$",
+        usage_explanation="PHPUnit configuration file.",
+    ),
+    # Rust
+    _t("axum", "axum", KIND_WEB, ["cargo"], ["axum"]),
+    _t("actix-web", "Actix Web", KIND_WEB, ["cargo"], ["actix-web"]),
+    _t("rocket", "Rocket", KIND_WEB, ["cargo"], ["rocket"]),
+    _t(
+        "diesel",
+        "Diesel",
+        KIND_ORM,
+        ["cargo"],
+        ["diesel"],
+        usage=r"(^|/)diesel\.toml$",
+        usage_explanation="Diesel configuration file.",
+    ),
+    _t("sqlx", "SQLx", KIND_DB_DRIVER, ["cargo"], ["sqlx"]),
+    _t("sea-orm", "SeaORM", KIND_ORM, ["cargo"], ["sea-orm"]),
+)
+
+
+def match_technology(ecosystem: str, name: str) -> Technology | None:
+    lowered = name.lower()
+    for tech in TECHNOLOGIES:
+        if ecosystem not in tech.ecosystems:
+            continue
+        if lowered in tech.names:
+            return tech
+        if any(lowered == p or lowered.startswith(p + "/") for p in tech.prefixes):
+            return tech
+    return None
+
+
+# -------------------------------------------------------- commit exclusion
+
+
+def commit_exclusion(
+    commit: CommitRec, developer_github_id: int | None
+) -> tuple[str, str] | None:
+    """(reason, detail) when a commit cannot be implementation evidence.
+
+    Merge commits are found from the stored parent SHAs only, never from
+    the message. Parent metadata that is missing, empty or malformed cannot
+    tell a root commit from an incomplete record, so it is excluded and
+    reported rather than treated as a normal commit.
+    """
+    parents = commit.parent_shas
+    if parents is None:
+        return "parent_metadata_missing", "No parent SHAs are recorded."
+    if any(not isinstance(p, str) or not _SHA_RE.match(p) for p in parents):
+        return "parent_metadata_malformed", "A recorded parent SHA is not valid."
+    if len(set(parents)) != len(parents):
+        return "parent_metadata_malformed", "A parent SHA is recorded twice."
+    if len(parents) == 0:
+        return (
+            "parent_metadata_uncertain",
+            "No parent SHAs are recorded: a root commit or incomplete "
+            "metadata; TRACE cannot tell which.",
+        )
+    if len(parents) >= 2:
+        return "merge_commit", f"Merge commit ({len(parents)} parents)."
+    if developer_github_id is None:
+        return "author_unverified", "Your GitHub account id is unknown."
+    if commit.author_github_id is None:
+        return (
+            "author_unverified",
+            "GitHub did not link this commit's author to an account.",
+        )
+    if commit.author_github_id != developer_github_id:
+        return "author_mismatch", "The commit's author is another GitHub account."
+    return None
+
+
+def file_exclusion(f: FileRec) -> str | None:
+    """Why a changed file of a counted commit is not implementation work."""
+    if f.is_binary is True:
+        return "binary_file"
+    if f.status == "removed":
+        return "removed_file"
+    if f.status in ("renamed", "copied"):
+        if not ((f.additions or 0) + (f.deletions or 0)):
+            return "rename_only"
+        return None
+    if f.status in ("added", "modified", "changed"):
+        return None
+    return "unsupported_change_status"
+
+
+# ------------------------------------------------------------ manifest scope
+
+
+def _dir_of(path: str) -> tuple[str, ...]:
+    return tuple(path.split("/")[:-1])
+
+
+@dataclass(frozen=True)
+class Scope:
+    repository_id: int
+    directory: tuple[str, ...]
+    manifest_ids: tuple[int, ...]
+
+
+class ScopeResolver:
+    """Nearest-manifest scope of a file (monorepos with nested projects).
+
+    A source file belongs to the *nearest* package manifest of its own
+    language family: the deepest directory, among the directories holding a
+    current manifest of that family in the same repository, that contains
+    the file. All manifests of that family in that one directory form the
+    scope (e.g. ``requirements.txt`` + ``pyproject.toml``). Manifests in
+    shallower directories are not inherited. Language-neutral files (SQL,
+    Prisma, OpenAPI, protobuf, GraphQL) take the nearest package manifests
+    of any family; at equal depth all of them. A file with no such manifest
+    has no scope, so no dependency can support it.
+    """
+
+    def __init__(self, manifests: Iterable[ManifestRec]) -> None:
+        self._by_repo: dict[int, list[tuple[tuple[str, ...], str, int]]] = defaultdict(
+            list
+        )
+        for m in manifests:
+            family = MANIFEST_FAMILY.get(m.manifest_type)
+            if family is None:
+                continue
+            self._by_repo[m.repository_id].append((_dir_of(m.path), family, m.id))
+
+    def resolve(self, repository_id: int, path: str, family: str) -> Scope | None:
+        directory = _dir_of(path)
+        best: tuple[str, ...] | None = None
+        chosen: list[int] = []
+        for mdir, mfamily, mid in self._by_repo.get(repository_id, ()):
+            if family != NEUTRAL and mfamily != family:
+                continue
+            if directory[: len(mdir)] != mdir:
+                continue
+            if best is None or len(mdir) > len(best):
+                best, chosen = mdir, [mid]
+            elif len(mdir) == len(best):
+                chosen.append(mid)
+        if best is None:
+            return None
+        return Scope(repository_id, best, tuple(sorted(chosen)))
+
+
+# --------------------------------------------------------------- evidence ids
+
+
+def _md5(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8")).hexdigest()  # noqa: S324 - id only
+
+
+def file_evidence_id(repository_id: int, sha: str, path: str) -> str:
+    return f"file:{repository_id}:{sha}:{_md5(path)}"
+
+
+def commit_evidence_id(repository_id: int, sha: str) -> str:
+    return f"commit:{repository_id}:{sha}"
+
+
+def dependency_evidence_id(dep: DepRec) -> str:
+    return f"dep:{dep.repository_id}:{dep.manifest_id}:{dep.ecosystem}:{dep.name}"
+
+
+def pull_evidence_id(repository_id: int, number: int) -> str:
+    return f"pr:{repository_id}:{number}"
+
+
+def review_evidence_id(repository_id: int, github_id: int) -> str:
+    return f"review:{repository_id}:{github_id}"
+
+
+# ------------------------------------------------------------------ assess
+
+CANNOT_INFER = {
+    "frameworks": [
+        "Proficiency or depth with any technology.",
+        "Who added a dependency (manifest patches are not stored).",
+        "Whether a declared dependency is actually imported or used.",
+    ],
+    CATEGORY_API: [
+        "API design quality, correctness or scale.",
+        "What the code does: file contents and patches are not stored; "
+        "classification uses path conventions only.",
+        "Work outside the covered repositories, branches and period.",
+    ],
+    CATEGORY_PERSISTENCE: [
+        "Database design quality, data volume or query performance.",
+        "Which database is used in production.",
+        "What the code does: classification uses path conventions only.",
+    ],
+    CATEGORY_TESTING: [
+        "Test quality, coverage or whether tests pass.",
+        "Whether the tests exercise backend behaviour: path conventions only.",
+    ],
+    "pull_requests": [
+        "Which files a pull request changed (pull-request files are not ingested).",
+        "Backend relevance of pull requests you reviewed (other authors' "
+        "commits are not ingested).",
+        "Review depth or content (review text is never stored).",
+    ],
+    "ownership": [
+        "Your share of a repository: other contributors' commits are not ingested.",
+        "Whether you designed or maintain a component.",
+    ],
+}
+
+SIGNAL_TITLES = {
+    "frameworks": "Backend frameworks and technologies",
+    CATEGORY_API: "API implementation",
+    CATEGORY_PERSISTENCE: "Database and persistence implementation",
+    CATEGORY_TESTING: "Backend testing",
+    "pull_requests": "Pull requests and reviews",
+    "ownership": "Contribution ownership and attribution",
+}
+
+SIGNAL_STREAMS = {
+    "frameworks": ("manifests", "changed_files", "commits"),
+    CATEGORY_API: ("commits", "changed_files", "manifests"),
+    CATEGORY_PERSISTENCE: ("commits", "changed_files", "manifests"),
+    CATEGORY_TESTING: ("commits", "changed_files", "manifests"),
+    "pull_requests": ("pulls", "reviews", "commits"),
+    "ownership": ("commits", "changed_files"),
+}
+
+
+def _sort_key_time(ts: datetime | None) -> float:
+    return -ts.timestamp() if ts is not None else float("inf")
+
+
+class _UnionFind:
+    def __init__(self) -> None:
+        self.parent: dict[int, int] = {}
+
+    def find(self, x: int) -> int:
+        self.parent.setdefault(x, x)
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a: int, b: int) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[max(ra, rb)] = min(ra, rb)
+
+
+def assess(inputs: Inputs) -> dict[str, Any]:
+    """The assessment of one developer's records (pure, deterministic)."""
+    repos = {r.id: r for r in inputs.repositories}
+    commits = {(c.repository_id, c.sha): c for c in inputs.commits}
+    manifests = {m.id: m for m in inputs.manifests}
+    resolver = ScopeResolver(inputs.manifests)
+    deps_by_manifest: dict[int, list[DepRec]] = defaultdict(list)
+    for d in inputs.dependencies:
+        if d.manifest_id in manifests:
+            deps_by_manifest[d.manifest_id].append(d)
+
+    def repo_name(repository_id: int) -> str:
+        r = repos.get(repository_id)
+        return r.full_name if r else f"repository {repository_id}"
+
+    def commit_url(repository_id: int, sha: str) -> str | None:
+        c = commits.get((repository_id, sha))
+        if c is not None and c.html_url:
+            return c.html_url
+        return f"https://github.com/{repo_name(repository_id)}/commit/{sha}"
+
+    evidence: dict[str, dict[str, Any]] = {}
+    excluded: dict[str, dict[str, Any]] = {}
+    excluded_counts: dict[str, int] = defaultdict(int)
+
+    def exclude(item_id: str, **values: Any) -> None:
+        if item_id not in excluded:
+            excluded[item_id] = {"id": item_id, **values}
+            excluded_counts[values["reason"]] += 1
+
+    # Same SHA in several repositories (forks, mirrors): cross-reference.
+    repos_by_sha: dict[str, set[int]] = defaultdict(set)
+    for c in inputs.commits:
+        repos_by_sha[c.sha].add(c.repository_id)
+
+    # Commit-level exclusions.
+    commit_excl: dict[tuple[int, str], tuple[str, str]] = {}
+    for c in inputs.commits:
+        reason = commit_exclusion(c, inputs.developer_github_id)
+        if reason is not None:
+            commit_excl[(c.repository_id, c.sha)] = reason
+
+    manifest_paths: dict[tuple[int, str], list[ManifestRec]] = defaultdict(list)
+    for m in inputs.manifests:
+        manifest_paths[(m.repository_id, m.path)].append(m)
+
+    # ---- changed files -> qualifying implementation evidence
+    # (category -> repository -> path -> list of (sha, committed_at, id))
+    qualifying: list[tuple[FileRec, CommitRec, PathClass, Scope | None]] = []
+    manifest_changes: dict[int, list[str]] = defaultdict(list)  # manifest -> ids
+    for f in inputs.files:
+        c = commits.get((f.repository_id, f.sha))
+        if c is None:
+            continue
+        pclass = classify_path(f.path)
+        touched_manifests = manifest_paths.get((f.repository_id, f.path), []) + (
+            manifest_paths.get((f.repository_id, f.previous_path), [])
+            if f.previous_path
+            else []
+        )
+        relevant = bool(pclass.categories) or bool(touched_manifests)
+        if not relevant:
+            continue
+        fid = file_evidence_id(f.repository_id, f.sha, f.path)
+        cexcl = commit_excl.get((f.repository_id, f.sha))
+        if cexcl is not None:
+            exclude(
+                commit_evidence_id(f.repository_id, f.sha),
+                type="commit",
+                repository=repo_name(f.repository_id),
+                sha=f.sha,
+                path=None,
+                reason=cexcl[0],
+                detail=cexcl[1],
+                url=commit_url(f.repository_id, f.sha),
+                committed_at=c.committed_at,
+            )
+            continue
+        reason = pclass.excluded_reason or file_exclusion(f)
+        if reason is not None:
+            exclude(
+                fid,
+                type="commit_file",
+                repository=repo_name(f.repository_id),
+                sha=f.sha,
+                path=f.path,
+                reason=reason,
+                detail=None,
+                url=commit_url(f.repository_id, f.sha),
+                committed_at=c.committed_at,
+            )
+            continue
+        rules = list(pclass.rules)
+        if touched_manifests:
+            rules.append("manifest:authored_change")
+            for m in touched_manifests:
+                manifest_changes[m.id].append(fid)
+        evidence[fid] = {
+            "id": fid,
+            "type": "commit_file",
+            "relation": RELATION_AUTHORED,
+            "repository": repo_name(f.repository_id),
+            "repository_id": f.repository_id,
+            "sha": f.sha,
+            "path": f.path,
+            "change_status": f.status,
+            "occurred_at": c.committed_at,
+            "url": commit_url(f.repository_id, f.sha),
+            "rules": rules,
+            "explanations": [RULE_EXPLANATIONS[r] for r in rules],
+            "shared_sha_repositories": sorted(
+                repo_name(r) for r in repos_by_sha[f.sha] if r != f.repository_id
+            ),
+            "number": None,
+            "title": None,
+            "state": None,
+        }
+        if pclass.categories:
+            scope = resolver.resolve(f.repository_id, f.path, pclass.family or "")
+            qualifying.append((f, c, pclass, scope))
+
+    def scope_kinds(scope: Scope | None) -> set[str]:
+        kinds: set[str] = set()
+        if scope is None:
+            return kinds
+        for mid in scope.manifest_ids:
+            for d in deps_by_manifest.get(mid, ()):
+                tech = match_technology(d.ecosystem, d.name)
+                if tech is not None:
+                    kinds.add(tech.kind)
+        return kinds
+
+    # Node source files need a Node backend dependency in their own scope
+    # (the same extensions are used for browser code).
+    backend_scopes_with_code: set[tuple[int, tuple[str, ...]]] = set()
+    entries: list[tuple[str, FileRec, CommitRec, Scope | None, bool]] = []
+    for f, c, pclass, scope in qualifying:
+        kinds = scope_kinds(scope)
+        for category in sorted(pclass.categories):
+            if category == CATEGORY_TESTING:
+                continue
+            if pclass.family == "node" and not (
+                kinds & CATEGORY_SUPPORT_KINDS[category]
+            ):
+                continue
+            supported = bool(kinds & CATEGORY_SUPPORT_KINDS[category])
+            entries.append((category, f, c, scope, supported))
+            if scope is not None:
+                backend_scopes_with_code.add((f.repository_id, scope.directory))
+    for f, c, pclass, scope in qualifying:
+        if CATEGORY_TESTING not in pclass.categories:
+            continue
+        kinds = scope_kinds(scope)
+        backend_scope = bool(kinds & BACKEND_KINDS) or (
+            scope is not None
+            and (f.repository_id, scope.directory) in backend_scopes_with_code
+        )
+        if not backend_scope:
+            continue  # a test outside any backend scope is not backend testing
+        entries.append((CATEGORY_TESTING, f, c, scope, KIND_TEST in kinds))
+
+    # ---- implementation signals
+    pulls_by_head: dict[tuple[int, str], list[PullRec]] = defaultdict(list)
+    for p in inputs.pulls:
+        if p.developer_authored:
+            for sha in p.head_shas:
+                pulls_by_head[(p.repository_id, sha)].append(p)
+
+    signals: list[dict[str, Any]] = []
+    linked_pulls: dict[tuple[int, int], set[str]] = defaultdict(set)
+    implementation_levels: dict[str, str] = {}
+    category_evidence: dict[str, list[str]] = {}
+    for category in IMPLEMENTATION_CATEGORIES:
+        items = [e for e in entries if e[0] == category]
+        per_repo_paths: dict[int, set[str]] = defaultdict(set)
+        per_repo_supported_paths: dict[int, set[str]] = defaultdict(set)
+        per_repo_supported_commits: dict[int, set[str]] = defaultdict(set)
+        ids: dict[str, datetime] = {}
+        for _, f, c, _scope, supported in items:
+            per_repo_paths[f.repository_id].add(f.path)
+            if supported:
+                per_repo_supported_paths[f.repository_id].add(f.path)
+                per_repo_supported_commits[f.repository_id].add(f.sha)
+            ids[file_evidence_id(f.repository_id, f.sha, f.path)] = c.committed_at
+        moderate_repos = sorted(
+            r
+            for r in per_repo_supported_paths
+            if len(per_repo_supported_paths[r]) >= MODERATE_MIN_PATHS
+            and len(per_repo_supported_commits[r]) >= MODERATE_MIN_COMMITS
+        )
+        # Repositories sharing a qualifying SHA (forks) are one repository.
+        uf = _UnionFind()
+        for r in moderate_repos:
+            uf.find(r)
+        for r in moderate_repos:
+            for sha in per_repo_supported_commits[r]:
+                for other in repos_by_sha[sha]:
+                    if other in per_repo_supported_paths and other in moderate_repos:
+                        uf.union(r, other)
+        independent = len({uf.find(r) for r in moderate_repos})
+        if not items:
+            strength = STRENGTH_INSUFFICIENT
+        elif independent >= STRONG_MIN_INDEPENDENT_REPOSITORIES:
+            strength = STRENGTH_STRONG
+        elif moderate_repos:
+            strength = STRENGTH_MODERATE
+        else:
+            strength = STRENGTH_LIMITED
+        implementation_levels[category] = strength
+        distinct_paths = sum(len(v) for v in per_repo_paths.values())
+        distinct_commits = len({(f.repository_id, f.sha) for _, f, *_ in items})
+        # Corroboration: merged authored PRs whose head SHA is a qualifying
+        # commit. Shown; never raises the strength.
+        corroboration: set[str] = set()
+        for _, f, *_ in items:
+            for p in pulls_by_head.get((f.repository_id, f.sha), ()):
+                linked_pulls[(p.repository_id, p.number)].add(category)
+                if p.merged_at is not None:
+                    corroboration.add(pull_evidence_id(p.repository_id, p.number))
+        ordered = sorted(ids, key=lambda i: (_sort_key_time(ids[i]), i))
+        category_evidence[category] = ordered
+        times = sorted(ids.values())
+        signals.append(
+            {
+                "key": category,
+                "title": SIGNAL_TITLES[category],
+                "strength": strength,
+                "level": None,
+                "summary": _implementation_summary(
+                    category,
+                    strength,
+                    distinct_paths,
+                    distinct_commits,
+                    len(per_repo_paths),
+                    independent,
+                ),
+                "why": _implementation_why(category, strength),
+                "metrics": {
+                    "distinct_paths": distinct_paths,
+                    "distinct_commits": distinct_commits,
+                    "repositories": len(per_repo_paths),
+                    "dependency_supported_paths": sum(
+                        len(v) for v in per_repo_supported_paths.values()
+                    ),
+                    "independent_moderate_repositories": independent,
+                },
+                "period": _period(times),
+                "evidence_ids": ordered[:EVIDENCE_CAP],
+                "evidence_total": len(ordered),
+                "corroboration_ids": sorted(corroboration),
+                "streams": list(SIGNAL_STREAMS[category]),
+                "caveats": [],
+                "cannot_infer": CANNOT_INFER[category],
+            }
+        )
+
+    # ---- technologies (three levels, per repository and manifest)
+    # Technology-specific usage conventions, checked on every authored,
+    # counted file (they also match files outside every category, e.g.
+    # jest.config.js or .sequelizerc), in the file's nearest manifest scope.
+    corroborating: dict[tuple[int, int, str], list[str]] = defaultdict(list)
+    for f in inputs.files:
+        if (f.repository_id, f.sha) not in commits or (
+            f.repository_id,
+            f.sha,
+        ) in commit_excl:
+            continue
+        if file_exclusion(f) is not None or classify_path(f.path).excluded_reason:
+            continue
+        scope = resolver.resolve(
+            f.repository_id, f.path, path_family(f.path) or NEUTRAL
+        )
+        if scope is not None:
+            for mid in scope.manifest_ids:
+                for d in deps_by_manifest.get(mid, ()):
+                    tech = match_technology(d.ecosystem, d.name)
+                    if tech is None or tech.usage is None:
+                        continue
+                    if not tech.usage.search(f.path):
+                        continue
+                    fid = file_evidence_id(f.repository_id, f.sha, f.path)
+                    if fid not in evidence:
+                        c = commits[(f.repository_id, f.sha)]
+                        evidence[fid] = {
+                            "id": fid,
+                            "type": "commit_file",
+                            "relation": RELATION_AUTHORED,
+                            "repository": repo_name(f.repository_id),
+                            "repository_id": f.repository_id,
+                            "sha": f.sha,
+                            "path": f.path,
+                            "change_status": f.status,
+                            "occurred_at": c.committed_at,
+                            "url": commit_url(f.repository_id, f.sha),
+                            "rules": [f"usage:{tech.key}"],
+                            "explanations": [tech.usage_explanation or ""],
+                            "shared_sha_repositories": sorted(
+                                repo_name(r)
+                                for r in repos_by_sha[f.sha]
+                                if r != f.repository_id
+                            ),
+                            "number": None,
+                            "title": None,
+                            "state": None,
+                        }
+                    else:
+                        rule = f"usage:{tech.key}"
+                        if rule not in evidence[fid]["rules"]:
+                            evidence[fid]["rules"].append(rule)
+                            evidence[fid]["explanations"].append(
+                                tech.usage_explanation or ""
+                            )
+                    key = (f.repository_id, mid, tech.key)
+                    if fid not in corroborating[key]:
+                        corroborating[key].append(fid)
+
+    tech_occurrences: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    tech_by_key = {t.key: t for t in TECHNOLOGIES}
+    seen_dep: set[tuple[int, str, str]] = set()
+    # (repository, ecosystem, name) -> the manifests declaring it.
+    manifests_declaring: dict[tuple[int, str, str], list[int]] = defaultdict(list)
+    for mid in sorted(deps_by_manifest):
+        for dd in deps_by_manifest[mid]:
+            key = (dd.repository_id, dd.ecosystem, dd.name.lower())
+            if mid not in manifests_declaring[key]:
+                manifests_declaring[key].append(mid)
+    for mid in sorted(deps_by_manifest):
+        m = manifests[mid]
+        if MANIFEST_FAMILY.get(m.manifest_type) is None:
+            continue
+        for d in sorted(
+            deps_by_manifest[mid], key=lambda x: (x.ecosystem, x.name, x.scope)
+        ):
+            tech = match_technology(d.ecosystem, d.name)
+            if tech is None:
+                continue
+            # One dependency counts once per (repository, ecosystem, name).
+            dkey = (d.repository_id, d.ecosystem, d.name.lower())
+            dep_id = dependency_evidence_id(d)
+            if dep_id not in evidence:
+                evidence[dep_id] = {
+                    "id": dep_id,
+                    "type": "manifest_dependency",
+                    "relation": RELATION_OBSERVED,
+                    "repository": repo_name(d.repository_id),
+                    "repository_id": d.repository_id,
+                    "sha": m.commit_sha,
+                    "path": m.path,
+                    "change_status": None,
+                    "occurred_at": None,
+                    "url": f"https://github.com/{repo_name(d.repository_id)}"
+                    f"/blob/{m.commit_sha}/{m.path}",
+                    "rules": [f"dependency:{tech.key}"],
+                    "explanations": [
+                        f"{m.path} declares {d.name} ({d.scope}). A declared "
+                        "dependency shows the project depends on it, not that "
+                        "you used it."
+                    ],
+                    "shared_sha_repositories": [],
+                    "number": None,
+                    "title": None,
+                    "state": None,
+                }
+            if dkey in seen_dep:
+                continue
+            seen_dep.add(dkey)
+            manifest_ids = manifests_declaring[dkey]
+            authored_ids = sorted(
+                {i for x in manifest_ids for i in manifest_changes.get(x, ())}
+            )
+            usage_ids = sorted(
+                {
+                    i
+                    for x in manifest_ids
+                    for i in corroborating.get((d.repository_id, x, tech.key), ())
+                }
+            )
+            if usage_ids:
+                level = LEVEL_CORROBORATED
+            elif authored_ids:
+                level = LEVEL_AUTHORED_MANIFEST
+            else:
+                level = LEVEL_OBSERVED
+            dep_ids = sorted(
+                dependency_evidence_id(dd)
+                for x in manifest_ids
+                for dd in deps_by_manifest.get(x, ())
+                if dd.ecosystem == d.ecosystem and dd.name.lower() == d.name.lower()
+            )
+            for did in dep_ids:
+                if did not in evidence:
+                    # same dependency in another manifest of the repository
+                    dd_rec = next(
+                        dd
+                        for x in manifest_ids
+                        for dd in deps_by_manifest.get(x, ())
+                        if dependency_evidence_id(dd) == did
+                    )
+                    mm = manifests[dd_rec.manifest_id]
+                    evidence[did] = {
+                        **evidence[dep_id],
+                        "id": did,
+                        "path": mm.path,
+                        "sha": mm.commit_sha,
+                        "url": f"https://github.com/{repo_name(d.repository_id)}"
+                        f"/blob/{mm.commit_sha}/{mm.path}",
+                        "explanations": [
+                            f"{mm.path} declares {dd_rec.name} ({dd_rec.scope}). "
+                            "A declared dependency shows the project depends on "
+                            "it, not that you used it."
+                        ],
+                    }
+            tech_occurrences[tech.key].append(
+                {
+                    "repository": repo_name(d.repository_id),
+                    "level": level,
+                    "dependency_ids": dep_ids,
+                    "manifest_change_ids": authored_ids[:EVIDENCE_CAP],
+                    "usage_ids": usage_ids[:EVIDENCE_CAP],
+                }
+            )
+
+    technologies: list[dict[str, Any]] = []
+    for key in sorted(tech_occurrences, key=lambda k: tech_by_key[k].label.lower()):
+        tech = tech_by_key[key]
+        occ = sorted(tech_occurrences[key], key=lambda o: o["repository"])
+        best = max(occ, key=lambda o: _LEVEL_ORDER[o["level"]])["level"]
+        technologies.append(
+            {
+                "key": key,
+                "label": tech.label,
+                "kind": tech.kind,
+                "level": best,
+                "level_explanation": _level_explanation(best, tech),
+                "repositories": occ,
+            }
+        )
+
+    best_level = (
+        max((t["level"] for t in technologies), key=lambda lv: _LEVEL_ORDER[lv])
+        if technologies
+        else None
+    )
+    fw_ids = sorted(
+        {
+            i
+            for t in technologies
+            for o in t["repositories"]
+            for i in (o["usage_ids"] + o["manifest_change_ids"] + o["dependency_ids"])
+        }
+    )
+    signals.insert(
+        0,
+        {
+            "key": "frameworks",
+            "title": SIGNAL_TITLES["frameworks"],
+            "strength": None,
+            "level": best_level,
+            "summary": _frameworks_summary(technologies),
+            "why": (
+                "Technologies come from dependencies declared in your "
+                "repositories' current manifests. Each is labelled: observed "
+                "(declared only), authored manifest change (you edited the "
+                "manifest), or corroborated usage (you authored a file that "
+                "follows a convention specific to that technology, in the "
+                "manifest's own scope)."
+            ),
+            "metrics": {
+                "technologies": len(technologies),
+                "corroborated": sum(
+                    1 for t in technologies if t["level"] == LEVEL_CORROBORATED
+                ),
+                "authored_manifest_change": sum(
+                    1 for t in technologies if t["level"] == LEVEL_AUTHORED_MANIFEST
+                ),
+                "observed_only": sum(
+                    1 for t in technologies if t["level"] == LEVEL_OBSERVED
+                ),
+            },
+            "period": _period(
+                sorted(
+                    evidence[i]["occurred_at"]
+                    for i in fw_ids
+                    if evidence[i]["occurred_at"] is not None
+                )
+            ),
+            "evidence_ids": fw_ids[:EVIDENCE_CAP],
+            "evidence_total": len(fw_ids),
+            "corroboration_ids": [],
+            "streams": list(SIGNAL_STREAMS["frameworks"]),
+            "caveats": [],
+            "cannot_infer": CANNOT_INFER["frameworks"],
+        },
+    )
+
+    # ---- pull requests and reviews
+    pr_ids: list[tuple[datetime | None, str]] = []
+    authored_linked = authored_unlinked = merged_linked = 0
+    for p in sorted(inputs.pulls, key=lambda x: (x.repository_id, x.number)):
+        if not p.developer_authored:
+            continue  # other authors' pull requests are only observed
+        pid = pull_evidence_id(p.repository_id, p.number)
+        cats = sorted(linked_pulls.get((p.repository_id, p.number), ()))
+        if cats:
+            authored_linked += 1
+            if p.merged_at is not None:
+                merged_linked += 1
+            explanation = (
+                "You authored this pull request; its head commit is one of "
+                f"your qualifying {', '.join(cats)} commits."
+            )
+            rules = [f"pull_request:linked_{c}" for c in cats]
+        else:
+            authored_unlinked += 1
+            explanation = (
+                "You authored this pull request. Backend relevance unknown: "
+                "its head commit is not one of your qualifying commits (e.g. "
+                "a squash merge, or a head on another branch), and pull-request "
+                "files are not ingested."
+            )
+            rules = ["pull_request:relevance_unknown"]
+        evidence[pid] = {
+            "id": pid,
+            "type": "pull_request",
+            "relation": RELATION_AUTHORED,
+            "repository": repo_name(p.repository_id),
+            "repository_id": p.repository_id,
+            "sha": p.head_shas[-1] if p.head_shas else None,
+            "path": None,
+            "change_status": None,
+            "occurred_at": p.merged_at or p.created_at,
+            "url": f"https://github.com/{repo_name(p.repository_id)}/pull/{p.number}",
+            "rules": rules,
+            "explanations": [explanation],
+            "shared_sha_repositories": [],
+            "number": p.number,
+            "title": p.title,
+            "state": "merged" if p.merged_at is not None else p.state,
+        }
+        pr_ids.append((p.merged_at or p.created_at, pid))
+    reviewed = 0
+    for rv in sorted(inputs.reviews, key=lambda x: (x.repository_id, x.github_id)):
+        if rv.pull_developer_authored or rv.state not in REVIEW_STATES_COUNTED:
+            continue
+        rid = review_evidence_id(rv.repository_id, rv.github_id)
+        reviewed += 1
+        evidence[rid] = {
+            "id": rid,
+            "type": "review",
+            "relation": RELATION_REVIEWED,
+            "repository": repo_name(rv.repository_id),
+            "repository_id": rv.repository_id,
+            "sha": None,
+            "path": None,
+            "change_status": None,
+            "occurred_at": rv.submitted_at,
+            "url": f"https://github.com/{repo_name(rv.repository_id)}/pull/"
+            f"{rv.pull_number}#pullrequestreview-{rv.github_id}",
+            "rules": ["review:relevance_unknown"],
+            "explanations": [
+                f"You reviewed ({rv.state}) a pull request by "
+                f"{rv.pull_author_login or 'another author'}. Backend relevance "
+                "unknown: other authors' commits and pull-request files are not "
+                "ingested. Reviews never add to implementation strength."
+            ],
+            "shared_sha_repositories": [],
+            "number": rv.pull_number,
+            "title": rv.pull_title,
+            "state": rv.state,
+        }
+        pr_ids.append((rv.submitted_at, rid))
+    pr_ordered = [
+        i for _, i in sorted(pr_ids, key=lambda x: (_sort_key_time(x[0]), x[1]))
+    ]
+    signals.append(
+        {
+            "key": "pull_requests",
+            "title": SIGNAL_TITLES["pull_requests"],
+            "strength": None,
+            "level": None,
+            "summary": (
+                f"{authored_linked} authored pull request(s) linked to qualifying "
+                f"backend commits ({merged_linked} merged), {authored_unlinked} "
+                f"authored with backend relevance unknown, {reviewed} review(s) "
+                "you submitted on others' pull requests."
+                if pr_ordered
+                else "No authored pull requests or submitted reviews are stored."
+            ),
+            "why": (
+                "A pull request is linked to backend work only when one of its "
+                "recorded head SHAs is a qualifying commit of yours in the same "
+                "repository. A merged linked pull request corroborates that "
+                "implementation evidence but never raises its strength on its "
+                "own. Reviews are listed as reviewed work and never count as "
+                "implementation."
+            ),
+            "metrics": {
+                "authored_linked": authored_linked,
+                "authored_merged_linked": merged_linked,
+                "authored_relevance_unknown": authored_unlinked,
+                "reviews_submitted": reviewed,
+            },
+            "period": _period(sorted(t for t, _ in pr_ids if t is not None)),
+            "evidence_ids": pr_ordered[:EVIDENCE_CAP],
+            "evidence_total": len(pr_ordered),
+            "corroboration_ids": [],
+            "streams": list(SIGNAL_STREAMS["pull_requests"]),
+            "caveats": [],
+            "cannot_infer": CANNOT_INFER["pull_requests"],
+        }
+    )
+
+    # ---- ownership (only what you authored; no share of the repository)
+    ownership_rows: list[dict[str, Any]] = []
+    by_repo: dict[int, dict[str, Any]] = {}
+    for category, f, c, _scope, _supported in entries:
+        row = by_repo.setdefault(
+            f.repository_id,
+            {"paths": defaultdict(set), "commits": set(), "times": []},
+        )
+        row["paths"][category].add(f.path)
+        row["commits"].add(f.sha)
+        row["times"].append(c.committed_at)
+    for rid in sorted(by_repo, key=repo_name):
+        row = by_repo[rid]
+        r = repos.get(rid)
+        times = sorted(row["times"])
+        ownership_rows.append(
+            {
+                "repository": repo_name(rid),
+                "is_fork": bool(r and r.is_fork),
+                "is_private": bool(r and r.is_private),
+                "authored_paths": {
+                    c: len(row["paths"].get(c, ())) for c in IMPLEMENTATION_CATEGORIES
+                },
+                "authored_commits": len(row["commits"]),
+                "first_authored_at": times[0] if times else None,
+                "last_authored_at": times[-1] if times else None,
+                "shared_sha_repositories": sorted(
+                    {
+                        repo_name(o)
+                        for sha in row["commits"]
+                        for o in repos_by_sha[sha]
+                        if o != rid
+                    }
+                ),
+            }
+        )
+    own_ids = sorted(
+        {i for cat in IMPLEMENTATION_CATEGORIES for i in category_evidence[cat]},
+        key=lambda i: (_sort_key_time(evidence[i]["occurred_at"]), i),
+    )
+    signals.append(
+        {
+            "key": "ownership",
+            "title": SIGNAL_TITLES["ownership"],
+            "strength": None,
+            "level": None,
+            "summary": (
+                f"Backend paths you authored in {len(ownership_rows)} "
+                "repository(ies). Only your own commits are stored, so nothing "
+                "here is credited from other contributors."
+                if ownership_rows
+                else "No authored backend paths in the stored records."
+            ),
+            "why": (
+                "TRACE lists only commits GitHub attributes to your account "
+                "(and whose author id matches yours). Repository-wide facts "
+                "such as languages, topics and other people's work are never "
+                "attributed to you."
+            ),
+            "metrics": {"repositories": len(ownership_rows)},
+            "period": _period(
+                sorted(
+                    t
+                    for row in ownership_rows
+                    for t in (row["first_authored_at"], row["last_authored_at"])
+                    if t is not None
+                )
+            ),
+            "evidence_ids": own_ids[:EVIDENCE_CAP],
+            "evidence_total": len(own_ids),
+            "corroboration_ids": [],
+            "streams": list(SIGNAL_STREAMS["ownership"]),
+            "caveats": [],
+            "cannot_infer": CANNOT_INFER["ownership"],
+        }
+    )
+
+    # Evidence list: every item referenced by a signal or a technology.
+    referenced: set[str] = set()
+    for s in signals:
+        referenced.update(s["evidence_ids"])
+        referenced.update(s["corroboration_ids"])
+    for t in technologies:
+        for o in t["repositories"]:
+            referenced.update(o["dependency_ids"])
+            referenced.update(o["manifest_change_ids"])
+            referenced.update(o["usage_ids"])
+    evidence_list = sorted(
+        (evidence[i] for i in referenced if i in evidence),
+        key=lambda e: (_sort_key_time(e["occurred_at"]), e["id"]),
+    )
+    excluded_list = sorted(
+        excluded.values(),
+        key=lambda e: (_sort_key_time(e["committed_at"]), e["id"]),
+    )
+
+    has_implementation = any(
+        _STRENGTH_ORDER[implementation_levels[c]] >= _STRENGTH_ORDER[STRENGTH_LIMITED]
+        for c in IMPLEMENTATION_CATEGORIES
+    )
+    return {
+        "has_implementation_evidence": has_implementation,
+        "signals": signals,
+        "technologies": technologies,
+        "evidence": evidence_list,
+        "excluded": excluded_list[:EXCLUDED_CAP],
+        "excluded_total": len(excluded_list),
+        "excluded_by_reason": dict(sorted(excluded_counts.items())),
+        "ownership": ownership_rows,
+    }
+
+
+def _period(times: list[datetime]) -> dict[str, datetime | None]:
+    return {"start": times[0] if times else None, "end": times[-1] if times else None}
+
+
+def _implementation_summary(
+    category: str,
+    strength: str,
+    paths: int,
+    commits: int,
+    repos: int,
+    independent: int,
+) -> str:
+    if strength == STRENGTH_INSUFFICIENT:
+        return "No qualifying authored changes in the stored records."
+    noun = {
+        CATEGORY_API: "API-related",
+        CATEGORY_PERSISTENCE: "persistence-related",
+        CATEGORY_TESTING: "backend test",
+    }[category]
+    return (
+        f"{paths} distinct {noun} path(s) changed in {commits} of your commits "
+        f"across {repos} repository(ies)."
+    )
+
+
+def _implementation_why(category: str, strength: str) -> str:
+    base = {
+        STRENGTH_INSUFFICIENT: (
+            "No authored, non-merge commit changed a file matching this "
+            "category's path conventions in the covered data."
+        ),
+        STRENGTH_LIMITED: (
+            "Limited: at least one qualifying authored change, but not "
+            f"{MODERATE_MIN_PATHS}+ distinct paths over {MODERATE_MIN_COMMITS}+ "
+            "commits in one repository supported by a matching dependency in "
+            "the file's own manifest scope."
+        ),
+        STRENGTH_MODERATE: (
+            f"Moderate: {MODERATE_MIN_PATHS}+ distinct paths over "
+            f"{MODERATE_MIN_COMMITS}+ commits in one repository, in a manifest "
+            "scope that declares a matching dependency. The dependency supports "
+            "classifying the paths; it does not show framework use."
+        ),
+        STRENGTH_STRONG: (
+            "Strong: the moderate conditions hold independently in "
+            f"{STRONG_MIN_INDEPENDENT_REPOSITORIES}+ repositories (repositories "
+            "sharing commits, such as forks, count once)."
+        ),
+    }[strength]
+    return (
+        base + " Strength describes how well the stored records support the "
+        "signal, not skill or seniority."
+    )
+
+
+def _level_explanation(level: str, tech: Technology) -> str:
+    if level == LEVEL_CORROBORATED:
+        return (
+            f"You authored a file following a {tech.label}-specific convention "
+            f"({tech.usage_explanation}) in the scope of a manifest that "
+            "declares it. Based on file paths, not file contents."
+        )
+    if level == LEVEL_AUTHORED_MANIFEST:
+        return (
+            "You authored a change to a manifest that declares it. Which lines "
+            "you changed is unknown; this does not show you use it."
+        )
+    return "Declared in your repository's manifest; no authored work links you to it."
+
+
+def _frameworks_summary(technologies: list[dict[str, Any]]) -> str:
+    if not technologies:
+        return "No recognised backend technologies in the current manifests."
+    parts = []
+    for level, label in (
+        (LEVEL_CORROBORATED, "corroborated usage"),
+        (LEVEL_AUTHORED_MANIFEST, "authored manifest change"),
+        (LEVEL_OBSERVED, "observed only"),
+    ):
+        names = [t["label"] for t in technologies if t["level"] == level]
+        if names:
+            parts.append(f"{label}: {', '.join(names)}")
+    return "; ".join(parts) + "."
+
+
+# --------------------------------------------------------------- sync state
+
+SYNC_NONE = "none"
+SYNC_QUEUED = "queued"
+SYNC_PAUSED = "paused"
+SYNC_RUNNING = "running"
+SYNC_SUCCEEDED = "succeeded"
+SYNC_INTERRUPTED = "interrupted"
+SYNC_FAILED = "failed"
+
+
+def sync_state(job: SyncJob | None) -> dict[str, Any]:
+    """The latest deep job, read from ``sync_jobs`` (no error text exposed).
+
+    ``provisional`` is false only for a job that succeeded *and* reported
+    ``deep_incomplete = false``; anything else, including an unknown
+    ``deep_incomplete``, keeps the assessment provisional.
+    """
+    from app.services.jobs import INTERRUPTED_MESSAGE
+
+    if job is None:
+        return {
+            "state": SYNC_NONE,
+            "job_id": None,
+            "created_at": None,
+            "finished_at": None,
+            "deep_incomplete": None,
+            "paused_reason": None,
+            "provisional": True,
+        }
+    if job.status == "queued":
+        state = (
+            SYNC_PAUSED
+            if job.not_before is not None or job.paused_reason is not None
+            else SYNC_QUEUED
+        )
+    elif job.status == "running":
+        state = SYNC_RUNNING
+    elif job.status == "succeeded":
+        state = SYNC_SUCCEEDED
+    elif job.error_message == INTERRUPTED_MESSAGE:
+        state = SYNC_INTERRUPTED
+    else:
+        state = SYNC_FAILED
+    return {
+        "state": state,
+        "job_id": job.id,
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+        "deep_incomplete": job.deep_incomplete,
+        "paused_reason": job.paused_reason if state == SYNC_PAUSED else None,
+        "provisional": not (state == SYNC_SUCCEEDED and job.deep_incomplete is False),
+    }
+
+
+# ----------------------------------------------------------- stream coverage
+
+
+def stream_coverage(
+    repo: RepoRec,
+    commit_cov: dict[str, Any],
+    commits: list[CommitRec],
+    pulls: list[PullRequest],
+    manifests: list[ManifestRec],
+) -> dict[str, Any]:
+    """Coverage of one repository, one block per stream, never merged."""
+    files_counts = {
+        s: 0
+        for s in (
+            FILES_COMPLETE,
+            FILES_NOT_APPLICABLE,
+            FILES_PENDING,
+            FILES_EXCLUDED,
+            FILES_UNAVAILABLE,
+        )
+    }
+    for c in commits:
+        if c.files_status in files_counts:
+            files_counts[c.files_status] += 1
+    reviews_counts = {REVIEWS_COMPLETE: 0, REVIEWS_PENDING: 0, REVIEWS_UNAVAILABLE: 0}
+    for p in pulls:
+        if p.reviews_status in reviews_counts:
+            reviews_counts[p.reviews_status] += 1
+    pulls_block = commit_cov.get("pulls") or {}
+    manifests_block = commit_cov.get("manifests") or {}
+    presence_only = sorted(
+        {m.manifest_type for m in manifests if m.parse_status == PARSE_PRESENCE_ONLY}
+    )
+    not_parsed = sorted(
+        {
+            f"{m.path} ({m.parse_status})"
+            for m in manifests
+            if m.parse_status not in (PARSE_PARSED, PARSE_PRESENCE_ONLY)
+        }
+    )
+    return {
+        "repository": repo.full_name,
+        "selection_status": commit_cov.get("selection_status"),
+        "commits": {
+            "status": commit_cov.get("status"),
+            "as_of": commit_cov.get("as_of"),
+            "resolved_from": (commit_cov.get("history") or {}).get("resolved_from"),
+            "pass_complete": commit_cov.get("pass_complete"),
+            "window_complete": commit_cov.get("window_complete"),
+            "history_complete": commit_cov.get("history_complete"),
+            "reasons": commit_cov.get("reasons"),
+            "retained": len(commits),
+        },
+        "changed_files": {
+            "commits_by_files_status": files_counts,
+        },
+        "pulls": {
+            "status": pulls_block.get("status"),
+            "listing_complete": pulls_block.get("listing_complete"),
+            "updated_through": pulls_block.get("updated_through"),
+            "retained": pulls_block.get("retained", len(pulls)),
+            "note": (
+                "Pull-request listing records no time intervals; completeness "
+                "is the last listing's status only."
+            ),
+        },
+        "reviews": {"pulls_by_reviews_status": reviews_counts},
+        "manifests": {
+            "status": manifests_block.get("status"),
+            "partial_reason": manifests_block.get("partial_reason"),
+            "current": manifests_block.get("current", len(manifests)),
+            "not_parsed": not_parsed,
+            "presence_only_types": presence_only,
+        },
+    }
+
+
+def stream_issues(cov: dict[str, Any]) -> list[dict[str, str]]:
+    """Caveats of one repository's coverage, each tagged with its stream."""
+    repo = cov["repository"]
+    out: list[dict[str, str]] = []
+
+    def add(stream: str, issue: str) -> None:
+        out.append({"stream": stream, "repository": repo, "issue": issue})
+
+    c = cov["commits"]
+    if c["window_complete"] is None:
+        add("commits", "Commit coverage of the active window is unknown.")
+    elif c["window_complete"] is False:
+        reasons = c.get("reasons") or {}
+        detail = "; ".join(
+            f"{group}: {', '.join(items)}"
+            for group, items in sorted(reasons.items())
+            if items
+        )
+        add("commits", f"Commit window not fully covered ({detail}).")
+    if c["status"] not in (None, "ok"):
+        add("commits", f"Commit stream status: {c['status']}.")
+    f = cov["changed_files"]["commits_by_files_status"]
+    missing = f[FILES_PENDING] + f[FILES_EXCLUDED] + f[FILES_UNAVAILABLE]
+    if missing:
+        add(
+            "changed_files",
+            f"{missing} commit(s) without a complete changed-file list "
+            f"(pending {f[FILES_PENDING]}, excluded {f[FILES_EXCLUDED]}, "
+            f"unavailable {f[FILES_UNAVAILABLE]}).",
+        )
+    p = cov["pulls"]
+    if p["status"] != "ok":
+        add("pulls", f"Pull-request stream status: {p['status']}.")
+    elif p["listing_complete"] is not True:
+        add("pulls", "The last pull-request listing did not complete.")
+    r = cov["reviews"]["pulls_by_reviews_status"]
+    if r[REVIEWS_PENDING] or r[REVIEWS_UNAVAILABLE]:
+        add(
+            "reviews",
+            f"Reviews not fetched for {r[REVIEWS_PENDING]} pull request(s) "
+            f"(pending) and unavailable for {r[REVIEWS_UNAVAILABLE]}.",
+        )
+    m = cov["manifests"]
+    if m["status"] != "ok":
+        add("manifests", f"Manifest stream status: {m['status']}.")
+    if m["partial_reason"]:
+        add("manifests", f"Manifests only partly covered: {m['partial_reason']}.")
+    if m["not_parsed"]:
+        add("manifests", f"Not parsed: {', '.join(m['not_parsed'])}.")
+    if m["presence_only_types"]:
+        add(
+            "manifests",
+            "Dependencies not read for: "
+            f"{', '.join(m['presence_only_types'])} (recorded as present only).",
+        )
+    return out
+
+
+# ------------------------------------------------------------------- loader
+
+
+async def load_inputs(
+    session: AsyncSession, developer: Developer
+) -> tuple[Inputs, list[PullRequest]]:
+    """The developer's own records (owner_id == developer_id == developer)."""
+    owner = developer.id
+    repos = [
+        RepoRec(
+            id=r.id,
+            full_name=r.full_name,
+            html_url=r.html_url,
+            is_private=r.is_private,
+            is_fork=r.is_fork,
+            name_superseded=r.name_superseded_at is not None,
+        )
+        for r in await session.scalars(
+            select(Repository).where(Repository.owner_id == owner)
+        )
+    ]
+    commit_rows = (
+        await session.execute(
+            select(
+                Commit.repository_id,
+                Commit.sha,
+                Commit.committed_at,
+                Commit.parent_shas,
+                Commit.author_github_id,
+                Commit.html_url,
+                Commit.files_status,
+            ).where(Commit.owner_id == owner, Commit.developer_id == developer.id)
+        )
+    ).all()
+    commits = [
+        CommitRec(
+            repository_id=row[0],
+            sha=row[1],
+            committed_at=row[2],
+            parent_shas=tuple(row[3]) if row[3] is not None else None,
+            author_github_id=row[4],
+            html_url=row[5],
+            files_status=row[6],
+        )
+        for row in commit_rows
+    ]
+    file_rows = (
+        await session.execute(
+            select(
+                CommitFile.repository_id,
+                Commit.sha,
+                CommitFile.path,
+                CommitFile.status,
+                CommitFile.additions,
+                CommitFile.deletions,
+                CommitFile.is_binary,
+                CommitFile.previous_path,
+            )
+            .join(
+                Commit,
+                (Commit.id == CommitFile.commit_id)
+                & (Commit.owner_id == CommitFile.owner_id),
+            )
+            .where(
+                CommitFile.owner_id == owner,
+                Commit.developer_id == developer.id,
+            )
+        )
+    ).all()
+    files = [FileRec(*row) for row in file_rows]
+    manifests = [
+        ManifestRec(
+            id=m.id,
+            repository_id=m.repository_id,
+            path=m.path,
+            manifest_type=m.manifest_type,
+            parse_status=m.parse_status,
+            commit_sha=m.commit_sha,
+        )
+        for m in await session.scalars(
+            select(RepositoryManifest).where(
+                RepositoryManifest.owner_id == owner,
+                RepositoryManifest.is_current.is_(True),
+            )
+        )
+    ]
+    manifest_ids = {m.id for m in manifests}
+    deps = [
+        DepRec(d.manifest_id, d.repository_id, d.ecosystem, d.name, d.scope)
+        for d in await session.scalars(
+            select(ManifestDependency).where(ManifestDependency.owner_id == owner)
+        )
+        if d.manifest_id in manifest_ids
+    ]
+    pull_rows = list(
+        await session.scalars(select(PullRequest).where(PullRequest.owner_id == owner))
+    )
+    heads: dict[int, list[str]] = defaultdict(list)
+    for h in await session.scalars(
+        select(PullRequestHead)
+        .where(PullRequestHead.owner_id == owner)
+        .order_by(PullRequestHead.first_seen_at, PullRequestHead.id)
+    ):
+        heads[h.pull_request_id].append(h.head_sha)
+    pulls = []
+    by_id = {}
+    for p in pull_rows:
+        by_id[p.id] = p
+        shas = list(heads.get(p.id, ()))
+        if p.head_sha and p.head_sha not in shas:
+            shas.append(p.head_sha)
+        pulls.append(
+            PullRec(
+                repository_id=p.repository_id,
+                number=p.number,
+                title=p.title,
+                developer_authored=p.developer_authored,
+                state=p.state,
+                created_at=p.gh_created_at,
+                merged_at=p.merged_at,
+                head_shas=tuple(shas),
+                author_login=p.author_login,
+            )
+        )
+    reviews: list[ReviewRec] = []
+    if developer.github_id is not None:
+        for rv in await session.scalars(
+            select(PullRequestReview).where(
+                PullRequestReview.owner_id == owner,
+                PullRequestReview.reviewer_github_id == developer.github_id,
+            )
+        ):
+            p = by_id.get(rv.pull_request_id)
+            if p is None:
+                continue
+            reviews.append(
+                ReviewRec(
+                    repository_id=rv.repository_id,
+                    pull_number=p.number,
+                    github_id=rv.github_id,
+                    state=rv.state,
+                    submitted_at=rv.submitted_at,
+                    pull_title=p.title,
+                    pull_author_login=p.author_login,
+                    pull_developer_authored=p.developer_authored,
+                )
+            )
+    return Inputs(
+        developer_github_id=developer.github_id,
+        repositories=repos,
+        commits=commits,
+        files=files,
+        manifests=manifests,
+        dependencies=deps,
+        pulls=pulls,
+        reviews=reviews,
+    ), pull_rows
+
+
+async def build_backend_assessment(
+    session: AsyncSession, developer: Developer, *, history_days: int
+) -> dict[str, Any]:
+    """The Backend/API assessment of the signed-in developer's own records."""
+    inputs, pull_rows = await load_inputs(session, developer)
+    job = await session.scalar(
+        select(SyncJob)
+        .where(SyncJob.owner_id == developer.id, SyncJob.kind == JOB_KIND_DEEP)
+        .order_by(SyncJob.created_at.desc(), SyncJob.id.desc())
+        .limit(1)
+    )
+    sync = sync_state(job)
+    states = list(
+        await session.scalars(
+            select(RepositorySyncState).where(
+                RepositorySyncState.owner_id == developer.id
+            )
+        )
+    )
+    repos = {r.id: r for r in inputs.repositories}
+    covered_ids = sorted(
+        {s.repository_id for s in states} | {c.repository_id for c in inputs.commits},
+        key=lambda rid: (repos[rid].full_name if rid in repos else "", rid),
+    )
+    coverage_blocks: list[dict[str, Any]] = []
+    caveats: list[dict[str, str]] = []
+    for rid in covered_ids:
+        repo = repos.get(rid)
+        if repo is None:
+            continue
+        cov = await repository_commit_coverage(
+            session, owner_id=developer.id, repository_id=rid, history_days=history_days
+        )
+        block = stream_coverage(
+            repo,
+            cov,
+            [c for c in inputs.commits if c.repository_id == rid],
+            [p for p in pull_rows if p.repository_id == rid],
+            [m for m in inputs.manifests if m.repository_id == rid],
+        )
+        coverage_blocks.append(block)
+        caveats.extend(stream_issues(block))
+
+    result = assess(inputs)
+    for signal in result["signals"]:
+        streams = set(signal["streams"])
+        signal["caveats"] = [c for c in caveats if c["stream"] in streams]
+
+    has_data = bool(states) or bool(inputs.commits)
+    if not has_data:
+        status = "not_available"
+    elif result["has_implementation_evidence"]:
+        status = "assessed"
+    else:
+        status = "insufficient_evidence"
+    del result["has_implementation_evidence"]
+
+    commit_times = sorted(c.committed_at for c in inputs.commits)
+    return {
+        "developer": developer.username,
+        "rules_version": RULES_VERSION,
+        "assessment_status": status,
+        "provisional": sync["provisional"],
+        "sync": sync,
+        "period": {
+            "start": commit_times[0] if commit_times else None,
+            "end": commit_times[-1] if commit_times else None,
+            "history_days": history_days,
+        },
+        "coverage": coverage_blocks,
+        **result,
+        "limitations": LIMITATIONS,
+    }
+
+
+LIMITATIONS = [
+    "Only repositories you own and that GitHub showed to TRACE's sign-in "
+    "(public repositories) are covered; work in other repositories is not.",
+    "Only default-branch commits GitHub attributes to your account, within "
+    "the sync window and per-repository budgets, are stored.",
+    "File contents and patches are never stored: categories come from path "
+    "conventions, which can mislead (e.g. models.py in a non-database "
+    "project).",
+    "Pull-request files are not ingested; squash-merged pull requests do not "
+    "link to your commits.",
+    "Gemfile, Gradle and other presence-only manifests list no dependencies, "
+    "so their frameworks cannot be detected.",
+    "Co-authored-by trailers are ignored; commits whose author GitHub could "
+    "not link to your account are excluded.",
+    "A merge commit whose parent list was recorded incompletely may look like "
+    "a normal commit; TRACE cannot detect that.",
+    "Strength describes how well the records support a signal. It is not a "
+    "skill or seniority rating.",
+]

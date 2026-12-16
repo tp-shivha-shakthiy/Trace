@@ -4,6 +4,9 @@
 ``GET /api/v1/me/profile``    - the owner's complete profile, including
                                 private repositories and private-derived
                                 intelligence
+``GET /api/v1/me/assessments/backend`` - the owner's Backend/API engineering
+                                evidence assessment (M2.1), from their own
+                                deep-sync records only
 
 Both require a valid application session (the HttpOnly cookie issued at
 GitHub OAuth success). Ownership is derived from the session, never from
@@ -15,8 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_current_developer, get_db
 from app.models import Developer
-from app.schemas import DeveloperProfileResponse, MeResponse
+from app.schemas import (
+    BackendAssessmentResponse,
+    DeveloperProfileResponse,
+    MeResponse,
+)
 from app.services import profiles
+from app.services.backend_assessment import build_backend_assessment
 from app.services.sync_coverage import IngestionLimits
 
 router = APIRouter(tags=["me"])
@@ -49,4 +57,25 @@ async def my_profile(
         db,
         current,
         limits=IngestionLimits.from_settings(request.app.state.settings),
+    )
+
+
+@router.get(
+    "/me/assessments/backend",
+    response_model=BackendAssessmentResponse,
+)
+async def my_backend_assessment(
+    request: Request,
+    current: Developer = Depends(get_current_developer),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Return the owner's Backend/API evidence assessment.
+
+    Deep-sync records exist only in the signed-in developer's own partition,
+    so there is no variant for other or fetched developers.
+    """
+    return await build_backend_assessment(
+        db,
+        current,
+        history_days=request.app.state.settings.deep_history_days,
     )
