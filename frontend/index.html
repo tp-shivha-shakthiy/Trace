@@ -5,9 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="TRACE - explainable developer domain intelligence"
+      content="TRACE - explainable engineering intelligence from repository activity"
     />
+    <meta name="color-scheme" content="dark light" />
     <title>TRACE</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap"
+    />
+    <script>
+      // Apply the stored theme before first paint to avoid a flash of the
+      // wrong theme. Mirrors THEME_STORAGE_KEY / resolveTheme in src/lib/theme.tsx.
+      (function () {
+        var pref = "system";
+        try {
+          pref = localStorage.getItem("trace.theme") || "system";
+        } catch (e) {}
+        var dark =
+          pref === "dark" ||
+          (pref !== "light" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
