@@ -1,4 +1,5 @@
 import type {
+  BackendAssessment,
   DeveloperListItem,
   DeveloperProfile,
   MeIdentity,
@@ -41,7 +42,9 @@ export async function listDevelopers(): Promise<DeveloperListItem[]> {
 }
 
 export async function getProfile(username: string): Promise<DeveloperProfile> {
-  return request<DeveloperProfile>(`/api/v1/developers/${username}`);
+  return request<DeveloperProfile>(
+    `/api/v1/developers/${encodeURIComponent(username)}`,
+  );
 }
 
 export async function deleteFetchedProfile(username: string): Promise<void> {
@@ -61,6 +64,11 @@ export async function logout(): Promise<void> {
 
 export async function getMyProfile(): Promise<DeveloperProfile> {
   return request<DeveloperProfile>("/api/v1/me/profile");
+}
+
+/** The signed-in owner's Backend/API evidence assessment (M2.1). 401 when signed out. */
+export async function getBackendAssessment(signal?: AbortSignal): Promise<BackendAssessment> {
+  return request<BackendAssessment>("/api/v1/me/assessments/backend", { signal });
 }
 
 export async function enqueueSync(username: string): Promise<SyncCreated> {
@@ -128,13 +136,4 @@ export async function syncAndWait(
 ): Promise<SyncJob> {
   const created = await enqueueSync(username);
   return waitForJob(created.job_id, onStatus);
-}
-
-export function formatDate(value: string | null | undefined): string {
-  if (!value) return "–";
-  return new Date(value).toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
 }
