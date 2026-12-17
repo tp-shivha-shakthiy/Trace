@@ -1,4 +1,5 @@
 import type {
+  BackendAssessment,
   DeveloperListItem,
   DeveloperProfile,
   MeIdentity,
@@ -63,6 +64,11 @@ export async function logout(): Promise<void> {
 
 export async function getMyProfile(): Promise<DeveloperProfile> {
   return request<DeveloperProfile>("/api/v1/me/profile");
+}
+
+/** The signed-in owner's Backend/API evidence assessment (M2.1). 401 when signed out. */
+export async function getBackendAssessment(signal?: AbortSignal): Promise<BackendAssessment> {
+  return request<BackendAssessment>("/api/v1/me/assessments/backend", { signal });
 }
 
 export async function enqueueSync(username: string): Promise<SyncCreated> {
