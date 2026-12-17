@@ -4,6 +4,7 @@ import { SessionProvider } from "./lib/session";
 import { ThemeProvider } from "./lib/theme";
 import { WorkspaceProvider } from "./lib/workspace";
 import Activity from "./pages/Activity";
+import BackendAssessment from "./pages/BackendAssessment";
 import Developer from "./pages/Developer";
 import Developers from "./pages/Developers";
 import EvidenceExplorer from "./pages/EvidenceExplorer";
@@ -30,6 +31,7 @@ export default function App() {
                 <Route path="/developers" element={<Developers />} />
                 <Route path="/developers/:username" element={<Developer />} />
                 <Route path="/me" element={<Developer self />} />
+                <Route path="/me/assessment" element={<BackendAssessment />} />
                 <Route path="/activity" element={<Activity />} />
                 <Route path="/insights" element={<Insights />} />
                 <Route path="/evidence" element={<EvidenceExplorer />} />

@@ -1870,3 +1870,87 @@ mark {
     font-size: var(--text-xl);
   }
 }
+
+/* --- Backend/API assessment (M2.2) ------------------------------------- */
+
+.insight.is-selected {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
+.assessment-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.assessment-facts dd {
+  margin: 2px 0 0;
+  font-size: var(--text-sm);
+}
+
+.assessment-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.assessment-metrics div {
+  display: flex;
+  gap: 6px;
+}
+
+.assessment-metrics dd {
+  margin: 0;
+  color: var(--text);
+}
+
+.insight details summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.insight details > :not(summary) {
+  margin-top: var(--space-2);
+}
+
+.plain-list {
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.plain-list li + li {
+  margin-top: 2px;
+}
+
+.evidence-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.evidence-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.evidence-item + .evidence-item {
+  border-top: 1px solid var(--border);
+}
+
+.coverage-table td {
+  vertical-align: top;
+}

@@ -396,6 +396,20 @@ function ProfileView({
         <MetricCard icon="sync" label="Last activity" value={<span style={{ fontSize: "var(--text-lg)" }}>{formatDate(summary.last_activity_at)}</span>} source="summary.last_activity_at" />
       </div>
 
+      {profile.is_owner && (
+        <Notice
+          icon="evidence"
+          actions={
+            <Link to="/me/assessment" className="btn btn-sm">
+              Open assessment <Icon name="arrowRight" />
+            </Link>
+          }
+        >
+          <strong>Backend/API engineering evidence.</strong> See which of your commits, changed files,
+          pull requests, reviews and manifests support each backend signal, and how complete the data is.
+        </Notice>
+      )}
+
       <section className="stack" aria-labelledby="dev-findings">
         <div>
           <h2 id="dev-findings" className="panel-title">
