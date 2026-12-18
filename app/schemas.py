@@ -301,6 +301,9 @@ class AssessmentOwnershipResponse(BaseModel):
     is_private: bool
     authored_paths: dict[str, int]
     authored_commits: int
+    # Commits of this repository also found in another one (e.g. its fork's
+    # origin) and counted there.
+    shared_commits_counted_elsewhere: int
     first_authored_at: datetime | None
     last_authored_at: datetime | None
     shared_sha_repositories: list[str]
@@ -311,6 +314,9 @@ class AssessmentCoverageResponse(BaseModel):
 
     repository: str
     selection_status: str | None
+    # synced | not_inventoried | excluded_by_cap | outside_window | not_synced
+    # | unavailable. Only "synced" is deep-sync coverage.
+    coverage_state: str
     commits: dict
     changed_files: dict
     pulls: dict
