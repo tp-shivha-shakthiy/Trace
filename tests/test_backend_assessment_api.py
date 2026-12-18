@@ -421,3 +421,62 @@ async def test_assesses_records_written_by_deep_ingestion(session_factory):
     assert fastapi["level"] == "observed_dependency"
     assert body["coverage"][0]["repository"] == REPO
     assert body["coverage"][0]["commits"]["retained"] == 3
+
+
+# --------------------------------------------------------- M2.3: coverage state
+
+
+async def _unsynced_repo(session_factory, owner_id: int, name: str, selection):
+    async with session_factory() as session, session.begin():
+        repo = Repository(
+            developer_id=owner_id,
+            owner_id=owner_id,
+            github_id=owner_id * 1000 + sum(map(ord, name)),
+            name=name,
+            full_name=f"owner{owner_id}/{name}",
+            html_url=f"https://github.com/owner{owner_id}/{name}",
+        )
+        session.add(repo)
+        await session.flush()
+        session.add(
+            RepositorySyncState(
+                owner_id=owner_id, repository_id=repo.id, selection_status=selection
+            )
+        )
+
+
+async def test_unsynced_repositories_are_reported_without_counting_as_coverage(
+    app, session_factory
+):
+    owner_id, token = await _developer(session_factory, "carol", 31)
+    await _seed_backend(session_factory, owner_id, 31)
+    await _unsynced_repo(session_factory, owner_id, "capped", "excluded_limit")
+    await _unsynced_repo(session_factory, owner_id, "queued", "selected")
+    body = (await _get(app, token)).json()
+    states = {c["repository"]: c["coverage_state"] for c in body["coverage"]}
+    assert states == {
+        "dev31/api-service": "synced",
+        f"owner{owner_id}/capped": "excluded_by_cap",
+        f"owner{owner_id}/queued": "not_synced",
+    }
+    capped = next(
+        c for c in body["coverage"] if c["coverage_state"] == "excluded_by_cap"
+    )
+    assert capped["selection_status"] == "excluded_limit"
+    issues = [
+        c["issue"]
+        for s in body["signals"]
+        for c in s["caveats"]
+        if c["repository"] == f"owner{owner_id}/capped"
+    ]
+    assert issues and all("repository-selection cap" in i for i in issues)
+    assert all("None" not in c["issue"] for s in body["signals"] for c in s["caveats"])
+    assert body["rules_version"] == "m2.3-backend-2"
+
+
+async def test_only_unsynced_repositories_is_not_available(app, session_factory):
+    owner_id, token = await _developer(session_factory, "dave", 41)
+    await _unsynced_repo(session_factory, owner_id, "capped", "excluded_limit")
+    body = (await _get(app, token)).json()
+    assert body["assessment_status"] == "not_available"
+    assert [c["coverage_state"] for c in body["coverage"]] == ["excluded_by_cap"]
