@@ -66,7 +66,7 @@ from app.models import (
 )
 from app.services.deep.coverage import repository_commit_coverage
 
-RULES_VERSION = "m2.1-backend-1"
+RULES_VERSION = "m2.3-backend-2"
 
 # Per-signal evidence list cap (totals are always reported in full).
 EVIDENCE_CAP = 50
@@ -298,15 +298,15 @@ API_DIRS = frozenset(
         "routes",
         "routers",
         "router",
-        "api",
-        "apis",
         "controllers",
         "controller",
-        "handlers",
         "endpoints",
         "resolvers",
     }
 )
+# Generic directory names that API clients, CLIs and event code use too: they
+# count only with a matching dependency in the file's nearest manifest scope.
+GENERIC_API_DIRS = frozenset({"api", "apis", "handlers"})
 API_FILENAMES = frozenset(
     {
         "urls.py",
@@ -324,6 +324,9 @@ API_NAME_RE = re.compile(
     r"(controller\.(java|kt|cs|php|ts|js)$)|(\.(controller|routes?|resolver)"
     r"\.(ts|js)$)|(handlers?\.go$)",
 )
+OPENAPI_RE = re.compile(r"(^|/)(openapi|swagger)[^/]*\.(ya?ml|json)$")
+# Schema files that clients use as much as servers (gated, like generic dirs).
+SCHEMA_FILE_RE = re.compile(r"\.(proto|graphql|gql)$")
 API_SPEC_RE = re.compile(
     r"(^|/)(openapi|swagger)[^/]*\.(ya?ml|json)$|\.(proto|graphql|gql)$"
 )
@@ -333,7 +336,6 @@ PERSISTENCE_DIRS = frozenset(
         "migrations",
         "migration",
         "alembic",
-        "models",
         "entities",
         "entity",
         "repositories",
@@ -345,8 +347,11 @@ PERSISTENCE_DIRS = frozenset(
     }
 )
 PERSISTENCE_FILENAMES = frozenset(
-    {"models.py", "database.py", "db.py", "schema.prisma", "alembic.ini"}
+    {"database.py", "db.py", "schema.prisma", "alembic.ini"}
 )
+# ``models`` is also how ML, data and UI code name their modules: gated.
+GENERIC_PERSISTENCE_DIRS = frozenset({"models"})
+GENERIC_PERSISTENCE_FILENAMES = frozenset({"models.py"})
 PERSISTENCE_NAME_RE = re.compile(
     r"((repository|entity|dao)\.(java|kt|cs)$)|(\.(entity|model)\.(ts|js)$)"
     r"|(^(ormconfig|knexfile)\.)"
@@ -366,6 +371,8 @@ class PathClass:
     categories: frozenset[str]
     rules: tuple[str, ...]  # rule ids, in a fixed order
     excluded_reason: str | None = None
+    # Categories matched only by generic conventions (need a dependency).
+    generic_categories: frozenset[str] = frozenset()
 
 
 def _split(path: str) -> tuple[list[str], str]:
@@ -420,17 +427,26 @@ def classify_path(path: str) -> PathClass:
         return PathClass(family, frozenset(categories), tuple(rules))
 
     if family == NEUTRAL:
-        if API_SPEC_RE.search(path.lower()):
+        if OPENAPI_RE.search(path.lower()):
             categories.add(CATEGORY_API)
-            rules.append("api:interface_definition")
-        if lower.endswith(".sql") or lower == "schema.prisma":
+            rules.append("api:openapi_definition")
+        elif SCHEMA_FILE_RE.search(lower):
+            categories.add(CATEGORY_API)
+            rules.append("api:generic_schema_file")
+        if lower == "schema.prisma":
             categories.add(CATEGORY_PERSISTENCE)
-            rules.append("persistence:schema_or_sql")
-        return PathClass(family, frozenset(categories), tuple(rules))
+            rules.append("persistence:prisma_schema")
+        elif lower.endswith(".sql"):
+            categories.add(CATEGORY_PERSISTENCE)
+            rules.append("persistence:generic_sql_file")
+        return _path_class(family, categories, rules)
 
     if dirset & API_DIRS:
         categories.add(CATEGORY_API)
         rules.append("api:api_directory")
+    if dirset & GENERIC_API_DIRS:
+        categories.add(CATEGORY_API)
+        rules.append("api:generic_api_directory")
     if lower in API_FILENAMES or API_NAME_RE.search(lower):
         categories.add(CATEGORY_API)
         rules.append("api:api_filename")
@@ -440,39 +456,79 @@ def classify_path(path: str) -> PathClass:
     if lower in PERSISTENCE_FILENAMES or PERSISTENCE_NAME_RE.search(lower):
         categories.add(CATEGORY_PERSISTENCE)
         rules.append("persistence:persistence_filename")
-    return PathClass(family, frozenset(categories), tuple(rules))
+    if dirset & GENERIC_PERSISTENCE_DIRS or lower in GENERIC_PERSISTENCE_FILENAMES:
+        categories.add(CATEGORY_PERSISTENCE)
+        rules.append("persistence:generic_models")
+    return _path_class(family, categories, rules)
+
+
+# Rules matched by generic conventions. A category supported only by these
+# counts only when the file's nearest manifest scope declares a dependency of
+# a kind that supports the category (CATEGORY_SUPPORT_KINDS).
+GENERIC_RULES = frozenset(
+    {
+        "api:generic_api_directory",
+        "api:generic_schema_file",
+        "persistence:generic_models",
+        "persistence:generic_sql_file",
+    }
+)
+
+
+def _path_class(family: str, categories: set[str], rules: list[str]) -> PathClass:
+    generic = frozenset(
+        category
+        for category in categories
+        if all(r in GENERIC_RULES for r in rules if r.split(":")[0] == category)
+    )
+    return PathClass(family, frozenset(categories), tuple(rules), None, generic)
 
 
 RULE_EXPLANATIONS = {
     "api:api_directory": (
         "Backend source file in a directory conventionally used for request "
-        "handling (routes, routers, api, controllers, handlers, endpoints, "
-        "resolvers)."
+        "handling (routes, routers, controllers, endpoints, resolvers)."
     ),
     "api:api_filename": (
         "File name conventionally used for routing or request handlers "
         "(e.g. urls.py, views.py, routes.py, *Controller.java, *.controller.ts)."
     ),
-    "api:interface_definition": (
-        "API interface definition (OpenAPI/Swagger, protobuf or GraphQL schema)."
+    "api:generic_api_directory": (
+        "Backend source file in a generic api, apis or handlers directory. "
+        "Counted only because the file's nearest manifest declares a web "
+        "framework or API library."
+    ),
+    "api:openapi_definition": "OpenAPI/Swagger API definition.",
+    "api:generic_schema_file": (
+        "Protobuf or GraphQL schema file. Counted only because the nearest "
+        "manifest declares a web framework or API library."
     ),
     "persistence:persistence_directory": (
         "Backend source file in a directory conventionally used for data "
-        "access or schema changes (migrations, models, entities, "
+        "access or schema changes (migrations, alembic, entities, "
         "repositories, db)."
     ),
     "persistence:persistence_filename": (
         "File name conventionally used for data models or database access "
-        "(e.g. models.py, database.py, *Repository.java, *.entity.ts)."
+        "(e.g. database.py, *Repository.java, *.entity.ts)."
     ),
-    "persistence:schema_or_sql": "SQL file or Prisma schema.",
+    "persistence:prisma_schema": "Prisma schema.",
+    "persistence:generic_sql_file": (
+        "SQL file. Counted only because the nearest manifest declares an ORM, "
+        "migration tool or database driver."
+    ),
+    "persistence:generic_models": (
+        "Backend source file named or placed as models (models.py, models/). "
+        "Counted only because the nearest manifest declares an ORM, migration "
+        "tool or database driver."
+    ),
     "testing:test_file_convention": (
         "Test file by naming or directory convention (e.g. test_*.py, "
         "*_test.go, *.test.ts, src/test/)."
     ),
     "manifest:authored_change": (
         "You authored a change to this dependency manifest. Patches are not "
-        "stored, so which lines changed is unknown."
+        "stored, so which lines or dependencies you changed is unknown."
     ),
 }
 
@@ -1158,11 +1214,25 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         for category in sorted(pclass.categories):
             if category == CATEGORY_TESTING:
                 continue
-            if pclass.family == "node" and not (
-                kinds & CATEGORY_SUPPORT_KINDS[category]
-            ):
-                continue
             supported = bool(kinds & CATEGORY_SUPPORT_KINDS[category])
+            if pclass.family == "node" and not supported:
+                continue
+            if category in pclass.generic_categories and not supported:
+                exclude(
+                    f"{file_evidence_id(f.repository_id, f.sha, f.path)}:{category}",
+                    type="commit_file",
+                    repository=repo_name(f.repository_id),
+                    sha=f.sha,
+                    path=f.path,
+                    reason="generic_path_without_dependency",
+                    detail=(
+                        f"Matches only a generic {category} convention, and its "
+                        "nearest manifest declares no matching dependency."
+                    ),
+                    url=commit_url(f.repository_id, f.sha),
+                    committed_at=c.committed_at,
+                )
+                continue
             entries.append((category, f, c, scope, supported))
             if scope is not None:
                 backend_scopes_with_code.add((f.repository_id, scope.directory))
@@ -1185,27 +1255,51 @@ def assess(inputs: Inputs) -> dict[str, Any]:
             for sha in p.head_shas:
                 pulls_by_head[(p.repository_id, sha)].append(p)
 
+    # A commit present in several repositories (a fork, a mirror) is counted
+    # in displayed metrics and ownership once, in its canonical repository: a
+    # non-fork before a fork, then by name. Evidence records stay per
+    # repository, so their provenance is kept.
+    canonical_repo: dict[str, int] = {
+        sha_: min(
+            rids,
+            key=lambda r: (
+                bool(repos[r].is_fork) if r in repos else True,
+                repo_name(r),
+                r,
+            ),
+        )
+        for sha_, rids in repos_by_sha.items()
+    }
+
     signals: list[dict[str, Any]] = []
     linked_pulls: dict[tuple[int, int], set[str]] = defaultdict(set)
     implementation_levels: dict[str, str] = {}
     category_evidence: dict[str, list[str]] = {}
     for category in IMPLEMENTATION_CATEGORIES:
         items = [e for e in entries if e[0] == category]
-        per_repo_paths: dict[int, set[str]] = defaultdict(set)
         per_repo_supported_paths: dict[int, set[str]] = defaultdict(set)
         per_repo_supported_commits: dict[int, set[str]] = defaultdict(set)
+        # The first commit (by committed_at, then SHA) that touched each
+        # supported path contributed it; later edits of it contribute nothing.
+        first_touch: dict[tuple[int, str], tuple[datetime, str]] = {}
         ids: dict[str, datetime] = {}
         for _, f, c, _scope, supported in items:
-            per_repo_paths[f.repository_id].add(f.path)
             if supported:
                 per_repo_supported_paths[f.repository_id].add(f.path)
                 per_repo_supported_commits[f.repository_id].add(f.sha)
+                key = (f.repository_id, f.path)
+                touch = (c.committed_at, f.sha)
+                if key not in first_touch or touch < first_touch[key]:
+                    first_touch[key] = touch
             ids[file_evidence_id(f.repository_id, f.sha, f.path)] = c.committed_at
+        contributing: dict[int, set[str]] = defaultdict(set)
+        for (rid, _path), (_at, sha_) in first_touch.items():
+            contributing[rid].add(sha_)
         moderate_repos = sorted(
             r
             for r in per_repo_supported_paths
             if len(per_repo_supported_paths[r]) >= MODERATE_MIN_PATHS
-            and len(per_repo_supported_commits[r]) >= MODERATE_MIN_COMMITS
+            and len(contributing[r]) >= MODERATE_MIN_COMMITS
         )
         # Repositories sharing a qualifying SHA (forks) are one repository.
         uf = _UnionFind()
@@ -1226,8 +1320,16 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         else:
             strength = STRENGTH_LIMITED
         implementation_levels[category] = strength
-        distinct_paths = sum(len(v) for v in per_repo_paths.values())
-        distinct_commits = len({(f.repository_id, f.sha) for _, f, *_ in items})
+        # Displayed counts: each commit once, in its canonical repository.
+        counted = [
+            (f, supported)
+            for _, f, _c, _scope, supported in items
+            if canonical_repo.get(f.sha) == f.repository_id
+        ]
+        distinct_paths = len({(f.repository_id, f.path) for f, _ in counted})
+        distinct_commits = len({f.sha for f, _ in counted})
+        counted_repos = len({f.repository_id for f, _ in counted})
+        supported_paths = len({(f.repository_id, f.path) for f, s_ in counted if s_})
         # Corroboration: merged authored PRs whose head SHA is a qualifying
         # commit. Shown; never raises the strength.
         corroboration: set[str] = set()
@@ -1250,17 +1352,15 @@ def assess(inputs: Inputs) -> dict[str, Any]:
                     strength,
                     distinct_paths,
                     distinct_commits,
-                    len(per_repo_paths),
+                    counted_repos,
                     independent,
                 ),
                 "why": _implementation_why(category, strength),
                 "metrics": {
                     "distinct_paths": distinct_paths,
                     "distinct_commits": distinct_commits,
-                    "repositories": len(per_repo_paths),
-                    "dependency_supported_paths": sum(
-                        len(v) for v in per_repo_supported_paths.values()
-                    ),
+                    "repositories": counted_repos,
+                    "dependency_supported_paths": supported_paths,
                     "independent_moderate_repositories": independent,
                 },
                 "period": _period(times),
@@ -1455,11 +1555,6 @@ def assess(inputs: Inputs) -> dict[str, Any]:
             }
         )
 
-    best_level = (
-        max((t["level"] for t in technologies), key=lambda lv: _LEVEL_ORDER[lv])
-        if technologies
-        else None
-    )
     fw_ids = sorted(
         {
             i
@@ -1474,15 +1569,18 @@ def assess(inputs: Inputs) -> dict[str, Any]:
             "key": "frameworks",
             "title": SIGNAL_TITLES["frameworks"],
             "strength": None,
-            "level": best_level,
+            # No aggregate level: one technology's level says nothing about the
+            # others. The per-level counts are in metrics.
+            "level": None,
             "summary": _frameworks_summary(technologies),
             "why": (
                 "Technologies come from dependencies declared in your "
-                "repositories' current manifests. Each is labelled: observed "
-                "(declared only), authored manifest change (you edited the "
-                "manifest), or corroborated usage (you authored a file that "
-                "follows a convention specific to that technology, in the "
-                "manifest's own scope)."
+                "repositories' current manifests. Each technology is labelled "
+                "on its own: observed (declared only), in a manifest you edited "
+                "(you changed the manifest that declares it, not necessarily "
+                "this dependency), or corroborated usage (you authored a file "
+                "that follows a convention specific to that technology, in the "
+                "manifest's own scope). This signal has no overall level."
             ),
             "metrics": {
                 "technologies": len(technologies),
@@ -1635,11 +1733,20 @@ def assess(inputs: Inputs) -> dict[str, Any]:
     for category, f, c, _scope, _supported in entries:
         row = by_repo.setdefault(
             f.repository_id,
-            {"paths": defaultdict(set), "commits": set(), "times": []},
+            {
+                "paths": defaultdict(set),
+                "commits": set(),
+                "shared": set(),
+                "times": [],
+            },
         )
+        row["times"].append(c.committed_at)
+        if canonical_repo.get(f.sha) != f.repository_id:
+            # Counted in the repository it is shared with (a fork's copy).
+            row["shared"].add(f.sha)
+            continue
         row["paths"][category].add(f.path)
         row["commits"].add(f.sha)
-        row["times"].append(c.committed_at)
     for rid in sorted(by_repo, key=repo_name):
         row = by_repo[rid]
         r = repos.get(rid)
@@ -1653,18 +1760,20 @@ def assess(inputs: Inputs) -> dict[str, Any]:
                     c: len(row["paths"].get(c, ())) for c in IMPLEMENTATION_CATEGORIES
                 },
                 "authored_commits": len(row["commits"]),
+                "shared_commits_counted_elsewhere": len(row["shared"]),
                 "first_authored_at": times[0] if times else None,
                 "last_authored_at": times[-1] if times else None,
                 "shared_sha_repositories": sorted(
                     {
                         repo_name(o)
-                        for sha in row["commits"]
+                        for sha in row["commits"] | row["shared"]
                         for o in repos_by_sha[sha]
                         if o != rid
                     }
                 ),
             }
         )
+    counted_ownership = sum(1 for row in ownership_rows if row["authored_commits"])
     own_ids = sorted(
         {i for cat in IMPLEMENTATION_CATEGORIES for i in category_evidence[cat]},
         key=lambda i: (_sort_key_time(evidence[i]["occurred_at"]), i),
@@ -1676,9 +1785,10 @@ def assess(inputs: Inputs) -> dict[str, Any]:
             "strength": None,
             "level": None,
             "summary": (
-                f"Backend paths you authored in {len(ownership_rows)} "
+                f"Backend paths you authored in {counted_ownership} "
                 "repository(ies). Only your own commits are stored, so nothing "
-                "here is credited from other contributors."
+                "here is credited from other contributors. A commit found in "
+                "several repositories (e.g. a fork) is counted once."
                 if ownership_rows
                 else "No authored backend paths in the stored records."
             ),
@@ -1688,7 +1798,7 @@ def assess(inputs: Inputs) -> dict[str, Any]:
                 "such as languages, topics and other people's work are never "
                 "attributed to you."
             ),
-            "metrics": {"repositories": len(ownership_rows)},
+            "metrics": {"repositories": counted_ownership},
             "period": _period(
                 sorted(
                     t
@@ -1754,7 +1864,11 @@ def _implementation_summary(
     independent: int,
 ) -> str:
     if strength == STRENGTH_INSUFFICIENT:
-        return "No qualifying authored changes in the stored records."
+        return (
+            "No qualifying authored changes in the stored records. This is "
+            "not evidence that you lack this ability: it may sit in "
+            "repositories, branches or periods TRACE does not cover."
+        )
     noun = {
         CATEGORY_API: "API-related",
         CATEGORY_PERSISTENCE: "persistence-related",
@@ -1762,7 +1876,7 @@ def _implementation_summary(
     }[category]
     return (
         f"{paths} distinct {noun} path(s) changed in {commits} of your commits "
-        f"across {repos} repository(ies)."
+        f"across {repos} repository(ies) (commits shared by forks counted once)."
     )
 
 
@@ -1773,15 +1887,18 @@ def _implementation_why(category: str, strength: str) -> str:
             "category's path conventions in the covered data."
         ),
         STRENGTH_LIMITED: (
-            "Limited: at least one qualifying authored change, but not "
-            f"{MODERATE_MIN_PATHS}+ distinct paths over {MODERATE_MIN_COMMITS}+ "
-            "commits in one repository supported by a matching dependency in "
-            "the file's own manifest scope."
+            "Limited: at least one qualifying authored change, but not, in one "
+            f"repository, {MODERATE_MIN_PATHS}+ distinct paths supported by a "
+            "matching dependency in their own manifest scope, contributed by "
+            f"{MODERATE_MIN_COMMITS}+ different commits (a commit contributes a "
+            "path when it is the first to touch it; editing a path again "
+            "contributes nothing)."
         ),
         STRENGTH_MODERATE: (
-            f"Moderate: {MODERATE_MIN_PATHS}+ distinct paths over "
-            f"{MODERATE_MIN_COMMITS}+ commits in one repository, in a manifest "
-            "scope that declares a matching dependency. The dependency supports "
+            f"Moderate: in one repository, {MODERATE_MIN_PATHS}+ distinct paths "
+            "in a manifest scope that declares a matching dependency, "
+            f"contributed by {MODERATE_MIN_COMMITS}+ different commits (each "
+            "the first to touch at least one of them). The dependency supports "
             "classifying the paths; it does not show framework use."
         ),
         STRENGTH_STRONG: (
@@ -1805,8 +1922,10 @@ def _level_explanation(level: str, tech: Technology) -> str:
         )
     if level == LEVEL_AUTHORED_MANIFEST:
         return (
-            "You authored a change to a manifest that declares it. Which lines "
-            "you changed is unknown; this does not show you use it."
+            "In a manifest you edited: you authored a change to a manifest that "
+            "declares it. Patches are not stored, so this does not show that "
+            "you added or changed this dependency, or every dependency listed "
+            "there, and it does not show you use it."
         )
     return "Declared in your repository's manifest; no authored work links you to it."
 
@@ -1817,7 +1936,7 @@ def _frameworks_summary(technologies: list[dict[str, Any]]) -> str:
     parts = []
     for level, label in (
         (LEVEL_CORROBORATED, "corroborated usage"),
-        (LEVEL_AUTHORED_MANIFEST, "authored manifest change"),
+        (LEVEL_AUTHORED_MANIFEST, "in a manifest you edited"),
         (LEVEL_OBSERVED, "observed only"),
     ):
         names = [t["label"] for t in technologies if t["level"] == level]
@@ -1884,14 +2003,68 @@ def sync_state(job: SyncJob | None) -> dict[str, Any]:
 # ----------------------------------------------------------- stream coverage
 
 
+COVERAGE_SYNCED = "synced"
+COVERAGE_NOT_INVENTORIED = "not_inventoried"
+COVERAGE_EXCLUDED_BY_CAP = "excluded_by_cap"
+COVERAGE_OUTSIDE_WINDOW = "outside_window"
+COVERAGE_NOT_SYNCED = "not_synced"
+COVERAGE_UNAVAILABLE = "unavailable"
+
+# Why a repository has no deep-sync coverage, as one caveat (no stream list).
+COVERAGE_STATE_ISSUES = {
+    COVERAGE_NOT_INVENTORIED: (
+        "Not yet part of a deep-sync inventory, so none of its records are "
+        "covered."
+    ),
+    COVERAGE_EXCLUDED_BY_CAP: (
+        "Not selected in the latest deep-sync inventory: left out by the "
+        "repository-selection cap. Records from earlier syncs, if any, are kept "
+        "but not updated."
+    ),
+    COVERAGE_OUTSIDE_WINDOW: (
+        "Not selected in the latest deep-sync inventory: no push within the "
+        "sync window. Records from earlier syncs, if any, are kept but not "
+        "updated."
+    ),
+    COVERAGE_NOT_SYNCED: (
+        "Selected for deep sync, but no pass has covered its commits yet."
+    ),
+}
+
+
+def coverage_state(state: Any | None) -> str:
+    """How far deep sync got with one repository, from repository_sync_state.
+
+    Only ``synced`` (a commit range has been resolved) counts as deep-sync
+    coverage. Selection says whether the latest inventory picked it.
+    """
+    if state is None or state.selection_status is None:
+        return COVERAGE_NOT_INVENTORIED
+    if state.selection_status == "excluded_limit":
+        return COVERAGE_EXCLUDED_BY_CAP
+    if state.selection_status == "ineligible_window":
+        return COVERAGE_OUTSIDE_WINDOW
+    if state.commits_resolved_to is not None:
+        return COVERAGE_SYNCED
+    if state.commits_status == "never":
+        return COVERAGE_NOT_SYNCED
+    return COVERAGE_UNAVAILABLE
+
+
 def stream_coverage(
     repo: RepoRec,
     commit_cov: dict[str, Any],
     commits: list[CommitRec],
     pulls: list[PullRequest],
     manifests: list[ManifestRec],
+    state: Any | None = None,
 ) -> dict[str, Any]:
-    """Coverage of one repository, one block per stream, never merged."""
+    """Coverage of one repository, one block per stream, never merged.
+
+    Selection and stream statuses come from the repository's sync-state row
+    (``repository_commit_coverage`` omits them for a repository whose commit
+    range was never resolved).
+    """
     files_counts = {
         s: 0
         for s in (
@@ -1911,6 +2084,22 @@ def stream_coverage(
             reviews_counts[p.reviews_status] += 1
     pulls_block = commit_cov.get("pulls") or {}
     manifests_block = commit_cov.get("manifests") or {}
+    if state is not None:
+        selection = state.selection_status
+        commits_status = state.commits_status
+        pulls_status = state.pulls_status
+        listing_complete = state.pulls_listing_complete
+        updated_through = state.pulls_cursor_updated_at
+        manifests_status = state.manifests_status
+        partial_reason = state.manifests_coverage_reason
+    else:
+        selection = commit_cov.get("selection_status")
+        commits_status = commit_cov.get("status")
+        pulls_status = pulls_block.get("status")
+        listing_complete = pulls_block.get("listing_complete")
+        updated_through = pulls_block.get("updated_through")
+        manifests_status = manifests_block.get("status")
+        partial_reason = manifests_block.get("partial_reason")
     presence_only = sorted(
         {m.manifest_type for m in manifests if m.parse_status == PARSE_PRESENCE_ONLY}
     )
@@ -1923,9 +2112,10 @@ def stream_coverage(
     )
     return {
         "repository": repo.full_name,
-        "selection_status": commit_cov.get("selection_status"),
+        "selection_status": selection,
+        "coverage_state": coverage_state(state),
         "commits": {
-            "status": commit_cov.get("status"),
+            "status": commits_status,
             "as_of": commit_cov.get("as_of"),
             "resolved_from": (commit_cov.get("history") or {}).get("resolved_from"),
             "pass_complete": commit_cov.get("pass_complete"),
@@ -1938,10 +2128,10 @@ def stream_coverage(
             "commits_by_files_status": files_counts,
         },
         "pulls": {
-            "status": pulls_block.get("status"),
-            "listing_complete": pulls_block.get("listing_complete"),
-            "updated_through": pulls_block.get("updated_through"),
-            "retained": pulls_block.get("retained", len(pulls)),
+            "status": pulls_status,
+            "listing_complete": listing_complete,
+            "updated_through": updated_through,
+            "retained": len(pulls),
             "note": (
                 "Pull-request listing records no time intervals; completeness "
                 "is the last listing's status only."
@@ -1949,9 +2139,9 @@ def stream_coverage(
         },
         "reviews": {"pulls_by_reviews_status": reviews_counts},
         "manifests": {
-            "status": manifests_block.get("status"),
-            "partial_reason": manifests_block.get("partial_reason"),
-            "current": manifests_block.get("current", len(manifests)),
+            "status": manifests_status,
+            "partial_reason": partial_reason,
+            "current": len(manifests),
             "not_parsed": not_parsed,
             "presence_only_types": presence_only,
         },
@@ -1966,6 +2156,13 @@ def stream_issues(cov: dict[str, Any]) -> list[dict[str, str]]:
     def add(stream: str, issue: str) -> None:
         out.append({"stream": stream, "repository": repo, "issue": issue})
 
+    state = cov.get("coverage_state", COVERAGE_SYNCED)
+    if state in COVERAGE_STATE_ISSUES:
+        # One caveat for the whole repository; its streams were never synced,
+        # so per-stream statuses would only repeat that.
+        add("commits", COVERAGE_STATE_ISSUES[state])
+        return out
+
     c = cov["commits"]
     if c["window_complete"] is None:
         add("commits", "Commit coverage of the active window is unknown.")
@@ -1978,7 +2175,7 @@ def stream_issues(cov: dict[str, Any]) -> list[dict[str, str]]:
         )
         add("commits", f"Commit window not fully covered ({detail}).")
     if c["status"] not in (None, "ok"):
-        add("commits", f"Commit stream status: {c['status']}.")
+        add("commits", f"Commit stream status: {_status_text(c['status'])}.")
     f = cov["changed_files"]["commits_by_files_status"]
     missing = f[FILES_PENDING] + f[FILES_EXCLUDED] + f[FILES_UNAVAILABLE]
     if missing:
@@ -1990,7 +2187,7 @@ def stream_issues(cov: dict[str, Any]) -> list[dict[str, str]]:
         )
     p = cov["pulls"]
     if p["status"] != "ok":
-        add("pulls", f"Pull-request stream status: {p['status']}.")
+        add("pulls", f"Pull-request stream status: {_status_text(p['status'])}.")
     elif p["listing_complete"] is not True:
         add("pulls", "The last pull-request listing did not complete.")
     r = cov["reviews"]["pulls_by_reviews_status"]
@@ -2002,7 +2199,7 @@ def stream_issues(cov: dict[str, Any]) -> list[dict[str, str]]:
         )
     m = cov["manifests"]
     if m["status"] != "ok":
-        add("manifests", f"Manifest stream status: {m['status']}.")
+        add("manifests", f"Manifest stream status: {_status_text(m['status'])}.")
     if m["partial_reason"]:
         add("manifests", f"Manifests only partly covered: {m['partial_reason']}.")
     if m["not_parsed"]:
@@ -2014,6 +2211,12 @@ def stream_issues(cov: dict[str, Any]) -> list[dict[str, str]]:
             f"{', '.join(m['presence_only_types'])} (recorded as present only).",
         )
     return out
+
+
+def _status_text(status: str | None) -> str:
+    if status is None or status == "never":
+        return "not synced yet"
+    return status
 
 
 # ------------------------------------------------------------------- loader
@@ -2195,6 +2398,7 @@ async def build_backend_assessment(
         )
     )
     repos = {r.id: r for r in inputs.repositories}
+    state_by_repo = {s.repository_id: s for s in states}
     covered_ids = sorted(
         {s.repository_id for s in states} | {c.repository_id for c in inputs.commits},
         key=lambda rid: (repos[rid].full_name if rid in repos else "", rid),
@@ -2214,6 +2418,7 @@ async def build_backend_assessment(
             [c for c in inputs.commits if c.repository_id == rid],
             [p for p in pull_rows if p.repository_id == rid],
             [m for m in inputs.manifests if m.repository_id == rid],
+            state_by_repo.get(rid),
         )
         coverage_blocks.append(block)
         caveats.extend(stream_issues(block))
@@ -2223,7 +2428,11 @@ async def build_backend_assessment(
         streams = set(signal["streams"])
         signal["caveats"] = [c for c in caveats if c["stream"] in streams]
 
-    has_data = bool(states) or bool(inputs.commits)
+    # Repositories that were never synced (excluded by the cap, outside the
+    # window, not reached) are not deep-sync data.
+    has_data = bool(inputs.commits) or any(
+        b["coverage_state"] == COVERAGE_SYNCED for b in coverage_blocks
+    )
     if not has_data:
         status = "not_available"
     elif result["has_implementation_evidence"]:
@@ -2258,6 +2467,10 @@ LIMITATIONS = [
     "File contents and patches are never stored: categories come from path "
     "conventions, which can mislead (e.g. models.py in a non-database "
     "project).",
+    "Generic conventions (api/, apis/, handlers/ and models/ directories, "
+    "models.py, .graphql, .sql and .proto files) count only when the file's "
+    "nearest manifest declares a matching dependency, so projects whose "
+    "manifests list no dependencies (Gradle, Gemfile) lose that evidence.",
     "Pull-request files are not ingested; squash-merged pull requests do not "
     "link to your commits.",
     "Gemfile, Gradle and other presence-only manifests list no dependencies, "
