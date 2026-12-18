@@ -17,6 +17,7 @@ import type {
   AssessmentOwnership,
   AssessmentSignal,
   AssessmentStream,
+  CoverageState,
   AssessmentSync,
   AssessmentTechnology,
   BackendAssessment,
@@ -44,9 +45,10 @@ const LEVEL_LABEL: Record<TechnologyLevel, { label: string; tone: Tone; short: s
     short: "You authored files following its conventions, in a manifest scope that declares it.",
   },
   authored_manifest_change: {
-    label: "Authored manifest change",
+    label: "In a manifest you edited",
     tone: "info",
-    short: "You changed a manifest that declares it. This does not show you use it.",
+    short:
+      "You changed a manifest that declares it. Patches are not stored, so this does not show you added or changed this dependency, or that you use it.",
   },
   observed_dependency: {
     label: "Observed dependency",
@@ -61,6 +63,22 @@ const LEVEL_ORDER: TechnologyLevel[] = [
   "authored_manifest_change",
   "observed_dependency",
 ];
+
+/** Metric keys whose humanized form would mislabel them. */
+const METRIC_LABEL: Record<string, string> = {
+  authored_manifest_change: "In a manifest you edited",
+  observed_only: "Observed only",
+  distinct_commits: "Distinct commits (forks once)",
+};
+
+const COVERAGE_STATE_LABEL: Record<CoverageState, string> = {
+  synced: "Synced",
+  not_inventoried: "Not yet inventoried",
+  excluded_by_cap: "Not selected: repository cap",
+  outside_window: "Not selected: no push in the sync window",
+  not_synced: "Selected, not synced yet",
+  unavailable: "Unavailable",
+};
 
 const STREAM_LABEL: Record<AssessmentStream, string> = {
   commits: "Commits",
@@ -150,6 +168,9 @@ export function AssessmentStatusPanel({
   refreshing: boolean;
 }) {
   const { sync, period } = assessment;
+  const synced = assessment.coverage.filter((c) => c.coverage_state === "synced").length;
+  const notSynced = assessment.coverage.length - synced;
+  const hasCaveats = assessment.signals.some((s) => s.caveats.length > 0);
   return (
     <Panel
       title="About this assessment"
@@ -167,6 +188,12 @@ export function AssessmentStatusPanel({
             <strong>Provisional.</strong> {provisionalReason(sync)} The signals below reflect only
             the records stored so far.
           </Notice>
+        ) : hasCaveats ? (
+          <Notice tone="accent" icon="info">
+            <strong>Sync finished, with coverage caveats.</strong> The last deep sync finished every
+            selected repository, but some records it reached are unavailable or unread. See the
+            coverage caveats below. The limitations below still apply.
+          </Notice>
         ) : (
           <Notice tone="accent" icon="info">
             <strong>Complete for the covered data.</strong> The last deep sync finished and reported
@@ -176,9 +203,10 @@ export function AssessmentStatusPanel({
         {assessment.assessment_status === "insufficient_evidence" && (
           <Notice icon="info">
             <strong>No implementation evidence.</strong> TRACE has deep-sync records for you, but
-            none of them qualify as API, persistence or testing evidence. Check the coverage caveats
-            below: changed-file lists that are still pending or unavailable also leave these signals
-            without evidence.
+            none of them qualify as API, persistence or testing evidence. This is not evidence that
+            you lack these abilities: the work may be in repositories, branches or periods TRACE
+            does not cover. Check the coverage caveats below: changed-file lists that are still
+            pending or unavailable also leave these signals without evidence.
           </Notice>
         )}
         <dl className="assessment-facts">
@@ -202,7 +230,10 @@ export function AssessmentStatusPanel({
           </div>
           <div>
             <dt className="label">Repositories</dt>
-            <dd>{formatNumber(assessment.coverage.length)} with deep-sync coverage</dd>
+            <dd>
+              {formatNumber(synced)} with deep-sync coverage
+              {notSynced > 0 && <span className="subtle"> · {formatNumber(notSynced)} not synced</span>}
+            </dd>
           </div>
         </dl>
       </div>
@@ -216,7 +247,14 @@ function SignalRating({ signal }: { signal: AssessmentSignal }) {
   if (signal.strength) return <AssessmentStrengthBadge strength={signal.strength} />;
   if (signal.level) return <LevelBadge level={signal.level} />;
   if (signal.key === "frameworks") {
-    // The frameworks signal is rated by technology level; null means no technology was recognised.
+    // No aggregate level: each technology has its own. The counts per level are in the metrics.
+    if ((signal.metrics.technologies ?? 0) > 0) {
+      return (
+        <Badge title="Each technology has its own level; see the counts and the technologies below.">
+          Rated per technology
+        </Badge>
+      );
+    }
     return <Badge title="No recognised backend technology, so there is no level.">No level</Badge>;
   }
   return (
@@ -259,7 +297,7 @@ export function SignalCard({
         <dl className="assessment-metrics" aria-label="Counts">
           {metrics.map(([key, value]) => (
             <div key={key}>
-              <dt>{humanize(key)}</dt>
+              <dt>{METRIC_LABEL[key] ?? humanize(key)}</dt>
               <dd className="mono">{formatNumber(value)}</dd>
             </div>
           ))}
@@ -447,7 +485,8 @@ function EvidenceItem({ item }: { item: AssessmentEvidence }) {
       )}
       {item.shared_sha_repositories.length > 0 && (
         <p className="subtle" style={{ fontSize: "var(--text-xs)" }}>
-          The same commit is also in {item.shared_sha_repositories.join(", ")} (counted once).
+          The same commit is also in {item.shared_sha_repositories.join(", ")} (counted once toward
+          strength).
         </p>
       )}
     </li>
@@ -579,10 +618,17 @@ export function CoveragePanel({
                 <tr key={row.repository} data-repository={row.repository}>
                   <td>
                     <span className="mono">{row.repository}</span>
-                    {row.selection_status && row.selection_status !== "selected" && (
+                    {row.coverage_state !== "synced" ? (
                       <div className="subtle" style={{ fontSize: "var(--text-xs)" }}>
-                        {humanize(row.selection_status)}
+                        {COVERAGE_STATE_LABEL[row.coverage_state] ?? humanize(row.coverage_state)}
                       </div>
+                    ) : (
+                      row.selection_status &&
+                      row.selection_status !== "selected" && (
+                        <div className="subtle" style={{ fontSize: "var(--text-xs)" }}>
+                          {humanize(row.selection_status)}
+                        </div>
+                      )
                     )}
                   </td>
                   <td>
@@ -727,6 +773,8 @@ export function OwnershipPanel({ ownership }: { ownership: AssessmentOwnership[]
                   {row.shared_sha_repositories.length > 0 && (
                     <span className="repo-cell-desc">
                       Shares commits with {row.shared_sha_repositories.join(", ")}
+                      {row.shared_commits_counted_elsewhere > 0 &&
+                        ` · ${formatNumber(row.shared_commits_counted_elsewhere)} counted there`}
                     </span>
                   )}
                 </td>

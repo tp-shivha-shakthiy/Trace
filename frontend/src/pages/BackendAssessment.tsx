@@ -262,7 +262,7 @@ function technologyGroups(
   const unique = (ids: string[]) => [...new Set(ids)];
   return [
     { label: "Authored usage", ids: unique(repositories.flatMap((r) => r.usage_ids)) },
-    { label: "Authored manifest changes", ids: unique(repositories.flatMap((r) => r.manifest_change_ids)) },
+    { label: "Manifests you edited", ids: unique(repositories.flatMap((r) => r.manifest_change_ids)) },
     { label: "Declared dependencies (observed only)", ids: unique(repositories.flatMap((r) => r.dependency_ids)) },
   ];
 }
