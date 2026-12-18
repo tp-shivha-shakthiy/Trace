@@ -28,6 +28,7 @@ export function coverage(overrides: Partial<AssessmentCoverage> = {}): Assessmen
   return {
     repository: "octocat/api",
     selection_status: "selected",
+    coverage_state: "synced",
     commits: {
       status: "ok",
       as_of: "2026-12-01T00:00:00Z",
@@ -88,10 +89,10 @@ export function assessedFixture(): BackendAssessment {
       signal({
         key: "frameworks",
         title: "Backend frameworks and technologies",
-        level: "corroborated_usage",
+        level: null,
         summary: "corroborated usage: FastAPI; observed only: Redis.",
         why: "Levels come from manifests and authored file conventions.",
-        metrics: { technologies: 2, corroborated: 1, authored_manifest_change: 0, observed: 1 },
+        metrics: { technologies: 2, corroborated: 1, authored_manifest_change: 0, observed_only: 1 },
         evidence_ids: ["dep-fastapi", "dep-redis", "file-routes"],
         evidence_total: 3,
         streams: ["manifests", "changed_files", "commits"],
@@ -261,6 +262,7 @@ export function assessedFixture(): BackendAssessment {
         is_private: false,
         authored_paths: { api: 3, persistence: 1, testing: 0 },
         authored_commits: 2,
+        shared_commits_counted_elsewhere: 0,
         first_authored_at: "2026-01-10T00:00:00Z",
         last_authored_at: "2026-11-20T00:00:00Z",
         shared_sha_repositories: [],
