@@ -265,10 +265,20 @@ export interface AssessmentOwnership {
   is_private: boolean;
   authored_paths: Record<string, number>;
   authored_commits: number;
+  /** This repository's commits also found in another one and counted there. */
+  shared_commits_counted_elsewhere: number;
   first_authored_at: string | null;
   last_authored_at: string | null;
   shared_sha_repositories: string[];
 }
+
+export type CoverageState =
+  | "synced"
+  | "not_inventoried"
+  | "excluded_by_cap"
+  | "outside_window"
+  | "not_synced"
+  | "unavailable";
 
 export interface CommitsCoverage {
   /** never | ok | not_found | forbidden | ... ; null before the first pass. */
@@ -285,6 +295,8 @@ export interface CommitsCoverage {
 export interface AssessmentCoverage {
   repository: string;
   selection_status: string | null;
+  /** Only "synced" is deep-sync coverage. */
+  coverage_state: CoverageState;
   commits: CommitsCoverage;
   changed_files: { commits_by_files_status: Record<string, number> };
   pulls: {

@@ -262,10 +262,11 @@ def test_nearest_manifest_of_the_same_family_wins():
 
 
 def test_dependencies_support_only_files_in_their_own_scope():
-    # fastapi is declared by services/api only; the worker's API-like files
-    # are outside its scope, so they stay limited.
-    paths = ["services/worker/api/a.py", "services/worker/api/b.py"]
-    paths += ["services/worker/api/c.py"]
+    # fastapi is declared by services/api only; the worker's route files
+    # (a specific convention, counted without a dependency) are outside its
+    # scope, so they stay limited.
+    paths = ["services/worker/routes/a.py", "services/worker/routes/b.py"]
+    paths += ["services/worker/routes/c.py"]
     inputs = Inputs(
         developer_github_id=DEV,
         repositories=repos(1),
@@ -356,7 +357,9 @@ def test_one_qualifying_file_is_limited():
 def test_moderate_needs_three_paths_two_commits_and_a_supporting_dependency():
     paths = ["app/api/a.py", "app/api/b.py", "app/api/c.py"]
     assert signal(assess(fastapi_repo(1, 1, paths)), "api")["strength"] == "moderate"
-    no_dep = fastapi_repo(1, 1, paths)
+    # Specific conventions without a supporting dependency stay limited.
+    routes = ["app/routes/a.py", "app/routes/b.py", "app/routes/c.py"]
+    no_dep = fastapi_repo(1, 1, routes)
     no_dep.dependencies = [dep(10, 1, "requests")]
     assert signal(assess(no_dep), "api")["strength"] == "limited"
     one_commit = fastapi_repo(1, 1, paths)
@@ -564,3 +567,342 @@ def test_sync_state_matrix(job, state, provisional):
     assert out["state"] == state
     assert out["provisional"] is provisional
     assert "error_message" not in out
+
+
+# ===================================================== M2.3 corrections
+# H1: a commit contributes a path only when it is the first to touch it.
+
+
+def _repo_with(repo: int, changes: list[tuple[int, str]], first_dep="fastapi"):
+    """One repository: (commit number, path) changes, fastapi at the root."""
+    numbers = sorted({n for n, _ in changes})
+    return Inputs(
+        developer_github_id=DEV,
+        repositories=repos(repo),
+        commits=[commit(repo, n) for n in numbers],
+        files=[file(repo, n, p) for n, p in changes],
+        manifests=[manifest(repo * 10, repo, "requirements.txt", "requirements")],
+        dependencies=[dep(repo * 10, repo, first_dep)],
+    )
+
+
+A, B, C = "app/routes/a.py", "app/routes/b.py", "app/routes/c.py"
+
+
+def test_one_commit_touching_three_paths_is_limited():
+    inputs = _repo_with(1, [(1, A), (1, B), (1, C)])
+    assert signal(assess(inputs), "api")["strength"] == "limited"
+
+
+def test_scaffold_commit_plus_an_edit_of_one_of_its_paths_is_limited():
+    # The audit's case: one commit adds three files, a second edits one.
+    inputs = _repo_with(1, [(1, A), (1, B), (1, C), (2, A)])
+    assert signal(assess(inputs), "api")["strength"] == "limited"
+
+
+def test_two_commits_touching_only_the_same_path_are_limited():
+    inputs = _repo_with(1, [(1, A), (2, A)])
+    assert signal(assess(inputs), "api")["strength"] == "limited"
+
+
+def test_two_commits_contributing_different_paths_are_moderate():
+    inputs = _repo_with(1, [(1, A), (1, B), (2, C)])
+    api = signal(assess(inputs), "api")
+    assert api["strength"] == "moderate"
+    assert api["metrics"]["distinct_commits"] == 2
+
+
+def test_contribution_order_follows_commit_time_not_input_order():
+    # Commit 2 is later than commit 1: it does not contribute A.
+    inputs = _repo_with(1, [(2, A), (1, A), (1, B), (1, C)])
+    assert signal(assess(inputs), "api")["strength"] == "limited"
+
+
+def test_same_contribution_pattern_in_two_repositories_is_strong():
+    one = _repo_with(1, [(1, A), (1, B), (2, C)])
+    two = _repo_with(2, [(101, A), (101, B), (102, C)])
+    assert signal(assess(merge_inputs(one, two)), "api")["strength"] == "strong"
+
+
+def test_scaffold_pattern_in_two_repositories_is_only_limited():
+    one = _repo_with(1, [(1, A), (1, B), (1, C), (2, A)])
+    two = _repo_with(2, [(101, A), (101, B), (101, C), (102, A)])
+    assert signal(assess(merge_inputs(one, two)), "api")["strength"] == "limited"
+
+
+def test_fork_duplicates_do_not_make_strong():
+    original = _repo_with(1, [(1, A), (1, B), (2, C)])
+    fork = _repo_with(2, [(1, A), (1, B), (2, C)])  # the same SHAs
+    api = signal(assess(merge_inputs(original, fork)), "api")
+    assert api["strength"] == "moderate"
+    assert api["metrics"]["independent_moderate_repositories"] == 1
+
+
+# H2: generic conventions need a matching dependency in the nearest scope.
+
+
+def _single(path: str, deps: list[tuple[str, str]], manifest_path="requirements.txt"):
+    mtype = {"requirements.txt": "requirements", "package.json": "npm"}[manifest_path]
+    return Inputs(
+        developer_github_id=DEV,
+        repositories=repos(1),
+        commits=[commit(1, 1)],
+        files=[file(1, 1, path)],
+        manifests=[manifest(1, 1, manifest_path, mtype)],
+        dependencies=[dep(1, 1, name, eco) for name, eco in deps],
+    )
+
+
+def test_ml_models_are_not_persistence():
+    result = assess(_single("src/models/resnet.py", [("torch", "pypi")]))
+    assert signal(result, "persistence")["strength"] == "insufficient"
+    reasons = {e["reason"] for e in result["excluded"]}
+    assert "generic_path_without_dependency" in reasons
+
+
+def test_models_py_without_an_orm_is_not_persistence():
+    result = assess(_single("app/models.py", [("pydantic", "pypi")]))
+    assert signal(result, "persistence")["strength"] == "insufficient"
+
+
+def test_api_client_library_is_not_backend_api():
+    result = assess(_single("ghclient/api/repos.py", [("requests", "pypi")]))
+    assert signal(result, "api")["strength"] == "insufficient"
+
+
+def test_handlers_directory_without_a_web_framework_does_not_count():
+    result = assess(_single("bot/handlers/start.py", [("python-telegram-bot", "pypi")]))
+    assert signal(result, "api")["strength"] == "insufficient"
+
+
+def test_graphql_files_in_a_frontend_app_are_not_backend_api():
+    inputs = _single("src/queries/user.graphql", [("react", "npm")], "package.json")
+    assert signal(assess(inputs), "api")["strength"] == "insufficient"
+
+
+def test_proto_files_without_a_web_framework_do_not_count():
+    result = assess(_single("proto/events.proto", [("protobuf", "pypi")]))
+    assert signal(result, "api")["strength"] == "insufficient"
+
+
+def test_analytics_sql_is_not_persistence():
+    result = assess(_single("reports/monthly.sql", [("pandas", "pypi")]))
+    assert signal(result, "persistence")["strength"] == "insufficient"
+
+
+def test_generic_paths_with_no_manifest_at_all_do_not_count():
+    inputs = Inputs(
+        developer_github_id=DEV,
+        repositories=repos(1),
+        commits=[commit(1, 1)],
+        files=[file(1, 1, "app/api/x.py"), file(1, 1, "db/schema.sql")],
+    )
+    result = assess(inputs)
+    assert signal(result, "api")["strength"] == "insufficient"
+    assert signal(result, "persistence")["strength"] == "insufficient"
+
+
+@pytest.mark.parametrize(
+    ("path", "deps", "key"),
+    [
+        ("app/api/users.py", [("fastapi", "pypi")], "api"),
+        ("app/handlers/users.py", [("flask", "pypi")], "api"),
+        ("app/models.py", [("sqlalchemy", "pypi")], "persistence"),
+        ("app/models/user.py", [("psycopg", "pypi")], "persistence"),
+        ("db/schema.sql", [("alembic", "pypi")], "persistence"),
+        ("proto/users.proto", [("fastapi", "pypi")], "api"),
+    ],
+)
+def test_generic_paths_count_with_a_matching_dependency(path, deps, key):
+    assert signal(assess(_single(path, deps)), key)["strength"] == "limited"
+
+
+def test_graphql_counts_with_a_node_graphql_server_in_scope():
+    inputs = _single(
+        "src/schema/user.graphql", [("@apollo/server", "npm")], "package.json"
+    )
+    assert signal(assess(inputs), "api")["strength"] == "limited"
+
+
+@pytest.mark.parametrize(
+    ("path", "key"),
+    [
+        ("myproj/urls.py", "api"),
+        ("src/main/java/x/UserController.java", "api"),
+        ("migrations/versions/0001_init.py", "persistence"),
+        ("alembic/env.py", "persistence"),
+        ("prisma/schema.prisma", "persistence"),
+        ("api/openapi.yaml", "api"),
+    ],
+)
+def test_specific_conventions_count_without_a_dependency(path, key):
+    result = assess(_single(path, [("requests", "pypi")]))
+    assert signal(result, key)["strength"] == "limited"
+
+
+# M1: fork duplicates counted once in metrics and ownership; records kept.
+
+
+def test_fork_metrics_and_ownership_count_each_commit_once():
+    original = _repo_with(1, [(1, A), (1, B), (2, C)])
+    fork = _repo_with(2, [(1, A), (1, B), (2, C)])
+    fork.repositories = [RepoRec(2, "me/r2", is_fork=True)]
+    result = assess(merge_inputs(fork, original))
+    api = signal(result, "api")
+    assert api["metrics"]["distinct_paths"] == 3
+    assert api["metrics"]["distinct_commits"] == 2
+    assert api["metrics"]["repositories"] == 1
+    assert api["evidence_total"] == 6  # every record kept, per repository
+    rows = {r["repository"]: r for r in result["ownership"]}
+    assert rows["me/r1"]["authored_commits"] == 2
+    assert rows["me/r1"]["authored_paths"]["api"] == 3
+    assert rows["me/r2"]["authored_commits"] == 0
+    assert rows["me/r2"]["shared_commits_counted_elsewhere"] == 2
+    assert rows["me/r2"]["shared_sha_repositories"] == ["me/r1"]
+    assert signal(result, "ownership")["metrics"]["repositories"] == 1
+
+
+def test_a_forks_own_commits_still_count_in_the_fork():
+    original = _repo_with(1, [(1, A)])
+    fork = _repo_with(2, [(1, A), (50, B)])
+    fork.repositories = [RepoRec(2, "me/r2", is_fork=True)]
+    result = assess(merge_inputs(original, fork))
+    rows = {r["repository"]: r for r in result["ownership"]}
+    assert rows["me/r2"]["authored_commits"] == 1
+    assert rows["me/r2"]["shared_commits_counted_elsewhere"] == 1
+
+
+# M2 / M3: technology attribution and the frameworks signal.
+
+
+def test_editing_a_manifest_does_not_claim_every_dependency():
+    inputs = fastapi_repo(1, 1, ["requirements.txt"])
+    inputs.dependencies += [dep(10, 1, "sqlalchemy"), dep(10, 1, "pytest")]
+    result = assess(inputs)
+    for key in ("fastapi", "sqlalchemy", "pytest"):
+        t = tech(result, key)
+        assert t["level"] == LEVEL_AUTHORED_MANIFEST
+        assert t["level_explanation"].startswith("In a manifest you edited")
+        assert "does not show that you added or changed this dependency" in (
+            t["level_explanation"]
+        )
+    assert "in a manifest you edited" in signal(result, "frameworks")["summary"]
+
+
+def test_frameworks_signal_has_no_aggregate_level():
+    inputs = fastapi_repo(1, 1, ["tests/conftest.py"])
+    inputs.dependencies.append(dep(10, 1, "pytest"))
+    result = assess(inputs)
+    fw = signal(result, "frameworks")
+    assert fw["level"] is None and fw["strength"] is None
+    assert fw["metrics"]["corroborated"] == 1
+    assert fw["metrics"]["observed_only"] == 1
+    # Individual classifications are unchanged.
+    assert tech(result, "pytest")["level"] == LEVEL_CORROBORATED
+    assert tech(result, "fastapi")["level"] == LEVEL_OBSERVED
+
+
+def test_insufficient_summary_does_not_imply_missing_ability():
+    s = signal(assess(fastapi_repo(1, 1, ["README.md"])), "api")
+    assert s["strength"] == "insufficient"
+    assert "not evidence that you lack this ability" in s["summary"]
+
+
+def test_rules_version_was_bumped_for_the_m23_rules():
+    from app.services.backend_assessment import RULES_VERSION
+
+    assert RULES_VERSION == "m2.3-backend-2"
+
+
+# M4: repository coverage state from repository_sync_state.
+
+from app.services.backend_assessment import (  # noqa: E402
+    stream_coverage,
+    stream_issues,
+)
+
+_EARLY = {  # repository_commit_coverage's answer for an unresolved range
+    "as_of": None,
+    "pass_complete": None,
+    "window_complete": None,
+    "history_complete": None,
+    "reasons": {"pending": [], "excluded": [], "unavailable": [], "not_attempted": []},
+    "history": {},
+}
+
+
+def _state(**values):
+    base = {
+        "selection_status": "selected",
+        "commits_status": "ok",
+        "commits_resolved_to": T0,
+        "pulls_status": "ok",
+        "pulls_listing_complete": True,
+        "pulls_cursor_updated_at": T0,
+        "manifests_status": "ok",
+        "manifests_coverage_reason": None,
+    }
+    base.update(values)
+    return SimpleNamespace(**base)
+
+
+def _block(state, cov=None):
+    return stream_coverage(RepoRec(9, "me/r9"), cov or _EARLY, [], [], [], state)
+
+
+_UNRESOLVED = {
+    "commits_status": "never",
+    "commits_resolved_to": None,
+    "pulls_status": "never",
+    "pulls_listing_complete": None,
+    "manifests_status": "never",
+}
+
+
+@pytest.mark.parametrize(
+    ("state", "expected", "text"),
+    [
+        (_state(selection_status="excluded_limit", **_UNRESOLVED),
+         "excluded_by_cap", "repository-selection cap"),
+        (_state(selection_status=None, **_UNRESOLVED),
+         "not_inventoried", "Not yet part of a deep-sync inventory"),
+        (None, "not_inventoried", "Not yet part of a deep-sync inventory"),
+        (_state(selection_status="ineligible_window", **_UNRESOLVED),
+         "outside_window", "no push within the sync window"),
+        (_state(**_UNRESOLVED), "not_synced", "no pass has covered"),
+    ],
+)
+def test_unsynced_repositories_get_one_accurate_caveat(state, expected, text):
+    block = _block(state)
+    assert block["coverage_state"] == expected
+    issues = stream_issues(block)
+    assert len(issues) == 1 and text in issues[0]["issue"]
+    assert all("None" not in i["issue"] for i in issues)
+    if state is not None:
+        assert block["selection_status"] == state.selection_status
+
+
+def test_partial_stream_coverage_reports_each_stream():
+    cov = {**_EARLY, "as_of": T0, "window_complete": True, "status": "ok"}
+    block = _block(
+        _state(pulls_listing_complete=False, manifests_coverage_reason="manifest_cap"),
+        cov,
+    )
+    assert block["coverage_state"] == "synced"
+    streams = {i["stream"] for i in stream_issues(block)}
+    assert streams == {"pulls", "manifests"}
+
+
+def test_complete_coverage_has_no_caveats():
+    cov = {**_EARLY, "as_of": T0, "window_complete": True, "status": "ok"}
+    block = _block(_state(), cov)
+    assert block["coverage_state"] == "synced"
+    assert stream_issues(block) == []
+
+
+def test_never_synced_pull_stream_does_not_read_as_none():
+    cov = {**_EARLY, "as_of": T0, "window_complete": True, "status": "ok"}
+    issues = stream_issues(_block(_state(pulls_status="never"), cov))
+    assert [i["issue"] for i in issues] == [
+        "Pull-request stream status: not synced yet."
+    ]
