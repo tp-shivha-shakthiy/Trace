@@ -50,7 +50,7 @@ describe("BackendAssessment page states", () => {
   it("shows a loading state, then the assessment", async () => {
     renderPage([withAssessment({})]);
     expect(screen.getByText("Loading your assessment…")).toBeTruthy();
-    expect(await screen.findByText("Complete for the covered data.")).toBeTruthy();
+    expect(await screen.findByText("Sync finished, with coverage caveats.")).toBeTruthy();
   });
 
   it("asks to connect GitHub when the session is missing", async () => {
@@ -68,7 +68,7 @@ describe("BackendAssessment page states", () => {
     ]);
     expect(await screen.findByText("Database unavailable")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
-    expect(await screen.findByText("Complete for the covered data.")).toBeTruthy();
+    expect(await screen.findByText("Sync finished, with coverage caveats.")).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -92,6 +92,7 @@ describe("BackendAssessment page states", () => {
   it("says when records exist but show no implementation evidence", async () => {
     renderPage([withAssessment({ assessment_status: "insufficient_evidence" })]);
     expect(await screen.findByText("No implementation evidence.")).toBeTruthy();
+    expect(screen.getByText(/This is not evidence that you lack these abilities/)).toBeTruthy();
   });
 
   it.each([
@@ -111,11 +112,26 @@ describe("BackendAssessment page states", () => {
     expect(await screen.findByText("Provisional.")).toBeTruthy();
     expect(screen.getByText(reason)).toBeTruthy();
     expect(screen.queryByText("Complete for the covered data.")).toBeNull();
+    expect(screen.queryByText("Sync finished, with coverage caveats.")).toBeNull();
+  });
+
+  it("says complete only when the finished sync left no coverage caveats", async () => {
+    const base = assessedFixture();
+    renderPage([withAssessment({ signals: base.signals.map((s) => ({ ...s, caveats: [] })) })]);
+    expect(await screen.findByText("Complete for the covered data.")).toBeTruthy();
+    expect(screen.queryByText("Sync finished, with coverage caveats.")).toBeNull();
+  });
+
+  it("does not call a finished sync with caveats complete (M2.3)", async () => {
+    renderPage([withAssessment({})]);
+    expect(await screen.findByText("Sync finished, with coverage caveats.")).toBeTruthy();
+    expect(screen.queryByText("Complete for the covered data.")).toBeNull();
+    expect(screen.queryByText(/reported no missing data/)).toBeNull();
   });
 
   it("refreshes in place", async () => {
     const fetchMock = renderPage([withAssessment({})]);
-    await screen.findByText("Complete for the covered data.");
+    await screen.findByText("Sync finished, with coverage caveats.");
     fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole("button", { name: /Refresh/ })).toBeTruthy();
@@ -125,15 +141,15 @@ describe("BackendAssessment page states", () => {
 describe("signals", () => {
   it("shows all six signals and rates only what the API rates", async () => {
     renderPage([withAssessment({})]);
-    await screen.findByText("Complete for the covered data.");
+    await screen.findByText("Sync finished, with coverage caveats.");
 
     expect(screen.getAllByRole("article")).toHaveLength(6);
     expect(within(signalCard("API development")).getByText("Moderate evidence")).toBeTruthy();
     expect(within(signalCard("Persistence")).getByText("Limited evidence")).toBeTruthy();
     expect(within(signalCard("Backend testing")).getByText("Insufficient evidence")).toBeTruthy();
-    expect(
-      within(signalCard("Backend frameworks and technologies")).getByText("Corroborated usage"),
-    ).toBeTruthy();
+    const frameworks = signalCard("Backend frameworks and technologies");
+    expect(within(frameworks).getByText("Rated per technology")).toBeTruthy();
+    expect(within(frameworks).queryByText("Corroborated usage")).toBeNull();
     expect(within(signalCard("Pull requests and reviews")).getByText("Not rated")).toBeTruthy();
     expect(
       within(signalCard("Contribution ownership and attribution")).getByText("Not rated"),
@@ -145,7 +161,11 @@ describe("signals", () => {
     renderPage([
       withAssessment({
         technologies: [],
-        signals: base.signals.map((s) => (s.key === "frameworks" ? { ...s, level: null } : s)),
+        signals: base.signals.map((s) =>
+          s.key === "frameworks"
+            ? { ...s, level: null, metrics: { technologies: 0, corroborated: 0, authored_manifest_change: 0, observed_only: 0 } }
+            : s,
+        ),
       }),
     ]);
     const card = signalCard((await screen.findByText("Backend frameworks and technologies")).textContent!);
@@ -155,7 +175,7 @@ describe("signals", () => {
 
   it("never shows percentages or numeric scores", async () => {
     renderPage([withAssessment({})]);
-    await screen.findByText("Complete for the covered data.");
+    await screen.findByText("Sync finished, with coverage caveats.");
     expect(document.body.textContent).not.toMatch(/\d\s*%|score/i);
   });
 
@@ -173,7 +193,7 @@ describe("signals", () => {
 describe("evidence exploration", () => {
   it("opens a signal's evidence with provenance and keeps it in the URL", async () => {
     renderPage([withAssessment({})]);
-    await screen.findByText("Complete for the covered data.");
+    await screen.findByText("Sync finished, with coverage caveats.");
 
     fireEvent.click(screen.getByRole("button", { name: "Inspect evidence for API development" }));
 
@@ -185,7 +205,9 @@ describe("evidence exploration", () => {
       `https://github.com/octocat/api/commit/${"a".repeat(40)}`,
     );
     expect(within(panel).getByText("Path is under an API directory (api/).")).toBeTruthy();
-    expect(within(panel).getByText(/also in octocat\/api-fork \(counted once\)/)).toBeTruthy();
+    expect(
+      within(panel).getByText(/also in octocat\/api-fork \(counted once toward\s+strength\)/),
+    ).toBeTruthy();
     expect(within(panel).getByText("Add orders endpoint")).toBeTruthy();
     expect(within(panel).getByText(/Showing 2 of 120 items/)).toBeTruthy();
 
@@ -216,7 +238,7 @@ describe("evidence exploration", () => {
 describe("technology evidence", () => {
   it("separates observed dependencies from corroborated usage", async () => {
     renderPage([withAssessment({})]);
-    await screen.findByText("Complete for the covered data.");
+    await screen.findByText("Sync finished, with coverage caveats.");
 
     const observed = screen.getByRole("region", { name: "Observed dependency" });
     expect(within(observed).getByText("Redis")).toBeTruthy();
@@ -227,7 +249,25 @@ describe("technology evidence", () => {
 
     const corroborated = screen.getByRole("region", { name: "Corroborated usage" });
     expect(within(corroborated).getByText("FastAPI")).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Authored manifest change" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "In a manifest you edited" })).toBeNull();
+  });
+
+  it("labels a manifest edit without claiming each dependency", async () => {
+    const base = assessedFixture();
+    const technologies = base.technologies.map((t) =>
+      t.key === "redis"
+        ? {
+            ...t,
+            level: "authored_manifest_change" as const,
+            repositories: t.repositories.map((r) => ({ ...r, level: "authored_manifest_change" as const })),
+          }
+        : t,
+    );
+    renderPage([withAssessment({ technologies })]);
+    const region = await screen.findByRole("region", { name: "In a manifest you edited" });
+    expect(within(region).getByText("Redis")).toBeTruthy();
+    expect(within(region).getByText(/does not show you added or changed this dependency/)).toBeTruthy();
+    expect(screen.queryByText("Authored manifest change")).toBeNull();
   });
 
   it("lists a dependency-only technology as declared, never as usage", async () => {
@@ -277,6 +317,49 @@ describe("coverage and limitations", () => {
     expect(within(row).getByText("1 current")).toBeTruthy();
     expect(within(panel).getByText("1 coverage caveat.")).toBeTruthy();
     expect(within(panel).getAllByText(/without a complete changed-file list/)).toHaveLength(1);
+  });
+
+  it("reports repositories that were never synced apart from covered ones", async () => {
+    const base = assessedFixture();
+    renderPage([
+      withAssessment({
+        coverage: [
+          base.coverage[0],
+          {
+            ...base.coverage[0],
+            repository: "octocat/capped",
+            selection_status: "excluded_limit",
+            coverage_state: "excluded_by_cap",
+          },
+        ],
+      }),
+    ]);
+    expect(await screen.findByText(/1 with deep-sync coverage/)).toBeTruthy();
+    expect(screen.getByText(/1 not synced/)).toBeTruthy();
+    const panel = screen.getByRole("region", { name: "Coverage by stream" });
+    const row = panel.querySelector<HTMLElement>('tr[data-repository="octocat/capped"]')!;
+    expect(within(row).getByText("Not selected: repository cap")).toBeTruthy();
+  });
+
+  it("says where a fork's shared commits are counted", async () => {
+    const base = assessedFixture();
+    renderPage([
+      withAssessment({
+        ownership: [
+          ...base.ownership,
+          {
+            ...base.ownership[0],
+            repository: "octocat/api-fork",
+            is_fork: true,
+            authored_commits: 0,
+            authored_paths: { api: 0, persistence: 0, testing: 0 },
+            shared_commits_counted_elsewhere: 2,
+            shared_sha_repositories: ["octocat/api"],
+          },
+        ],
+      }),
+    ]);
+    expect(await screen.findByText(/Shares commits with octocat\/api · 2 counted there/)).toBeTruthy();
   });
 
   it("reports excluded totals beyond the listed records", async () => {
