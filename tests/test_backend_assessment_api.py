@@ -471,7 +471,7 @@ async def test_unsynced_repositories_are_reported_without_counting_as_coverage(
     ]
     assert issues and all("repository-selection cap" in i for i in issues)
     assert all("None" not in c["issue"] for s in body["signals"] for c in s["caveats"])
-    assert body["rules_version"] == "m2.3-backend-2"
+    assert body["rules_version"] == "m2.3-backend-3"
 
 
 async def test_only_unsynced_repositories_is_not_available(app, session_factory):

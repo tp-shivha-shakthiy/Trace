@@ -808,10 +808,10 @@ def test_insufficient_summary_does_not_imply_missing_ability():
     assert "not evidence that you lack this ability" in s["summary"]
 
 
-def test_rules_version_was_bumped_for_the_m23_rules():
+def test_rules_version_was_bumped_for_the_m23_follow_up_rules():
     from app.services.backend_assessment import RULES_VERSION
 
-    assert RULES_VERSION == "m2.3-backend-2"
+    assert RULES_VERSION == "m2.3-backend-3"
 
 
 # M4: repository coverage state from repository_sync_state.
@@ -906,3 +906,129 @@ def test_never_synced_pull_stream_does_not_read_as_none():
     assert [i["issue"] for i in issues] == [
         "Pull-request stream status: not synced yet."
     ]
+
+
+# M2.3 follow-up: test scope, class-name conventions, Spring usage.
+
+
+def _client_library(repo: int, first: int) -> Inputs:
+    """An API *client* package: api.py, its tests, requests and pytest."""
+    paths = [
+        "ghclient/api.py",
+        "tests/test_repos.py",
+        "tests/test_users.py",
+        "tests/test_auth.py",
+    ]
+    return Inputs(
+        developer_github_id=DEV,
+        repositories=repos(repo),
+        commits=[commit(repo, first + i) for i in range(len(paths))],
+        files=[file(repo, first + i, p) for i, p in enumerate(paths)],
+        manifests=[manifest(repo * 10, repo, "pyproject.toml", "pyproject")],
+        dependencies=[dep(repo * 10, repo, "requests"), dep(repo * 10, repo, "pytest")],
+    )
+
+
+def test_unsupported_convention_match_does_not_make_tests_backend_testing():
+    result = assess(merge_inputs(_client_library(1, 1), _client_library(2, 100)))
+    # api.py still matches its convention, unsupported (limited)...
+    assert signal(result, "api")["strength"] == "limited"
+    # ...but it no longer turns the package's tests into backend testing.
+    assert signal(result, "testing")["strength"] == "insufficient"
+    assert signal(result, "testing")["evidence_ids"] == []
+
+
+def test_supported_backend_code_still_makes_its_tests_backend_testing():
+    paths = [
+        "app/routes/users.py",
+        "tests/test_a.py",
+        "tests/test_b.py",
+        "tests/test_c.py",
+    ]
+    inputs = fastapi_repo(1, 1, paths)
+    inputs.dependencies.append(dep(10, 1, "pytest"))
+    assert signal(assess(inputs), "testing")["strength"] == "moderate"
+    # A backend dependency in scope is enough on its own, as before.
+    only_tests = fastapi_repo(1, 1, paths[1:])
+    assert signal(assess(only_tests), "testing")["strength"] == "limited"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/main/java/com/acme/billing/Audit.java",
+        "src/main/java/com/acme/domain/Commit.java",
+        "src/main/kotlin/com/acme/Unit.kt",
+        "app/Http/Latest.php",
+        "src/Billing/Contest.cs",
+    ],
+)
+def test_words_ending_in_test_or_it_are_not_test_files(path):
+    assert "testing" not in classify_path(path).categories
+
+
+def test_entity_under_entity_directory_is_persistence_not_testing():
+    path = "src/main/java/com/acme/entity/Deposit.java"
+    assert set(classify_path(path).categories) == {"persistence"}
+
+
+def test_identity_class_is_not_a_persistence_entity():
+    path = "src/main/java/com/acme/auth/Identity.java"
+    assert classify_path(path).categories == set()
+
+
+@pytest.mark.parametrize(
+    ("path", "categories"),
+    [
+        ("lib/UserTest.java", {"testing"}),
+        ("lib/UserTests.kt", {"testing"}),
+        ("lib/UserIT.java", {"testing"}),
+        ("app/UserTest.php", {"testing"}),
+        ("src/Billing/UserTests.cs", {"testing"}),
+        ("lib/UserEntity.java", {"persistence"}),
+        ("lib/UserDao.kt", {"persistence"}),
+        ("lib/UserDAO.java", {"persistence"}),
+        ("src/Data/UserRepository.cs", {"persistence"}),
+    ],
+)
+def test_class_name_conventions_still_match(path, categories):
+    assert set(classify_path(path).categories) == categories
+
+
+def test_spring_controller_and_repository_corroborate_usage():
+    controller = "src/main/java/com/acme/web/UserController.java"
+    repository = "src/main/java/com/acme/data/UserRepository.java"
+    inputs = Inputs(
+        developer_github_id=DEV,
+        repositories=repos(1),
+        commits=[commit(1, 1), commit(1, 2)],
+        files=[file(1, 1, controller), file(1, 2, repository)],
+        manifests=[manifest(10, 1, "pom.xml", "maven")],
+        dependencies=[
+            dep(10, 1, f"org.springframework.boot:{starter}", "maven")
+            for starter in ("spring-boot-starter-web", "spring-boot-starter-data-jpa")
+        ],
+    )
+    result = assess(inputs)
+    web = tech(result, "spring-web")
+    jpa = tech(result, "spring-data-jpa")
+    assert web["level"] == LEVEL_CORROBORATED
+    assert jpa["level"] == LEVEL_CORROBORATED
+    web_ids = web["repositories"][0]["usage_ids"]
+    jpa_ids = jpa["repositories"][0]["usage_ids"]
+    assert web_ids == [file_evidence_id(1, sha(1), controller)]
+    assert jpa_ids == [file_evidence_id(1, sha(2), repository)]
+
+
+def test_spring_conventions_need_the_class_name_suffix():
+    inputs = Inputs(
+        developer_github_id=DEV,
+        repositories=repos(1),
+        commits=[commit(1, 1)],
+        files=[file(1, 1, "src/main/java/com/acme/web/controller.java")],
+        manifests=[manifest(10, 1, "pom.xml", "maven")],
+        dependencies=[
+            dep(10, 1, "org.springframework.boot:spring-boot-starter-web", "maven")
+        ],
+    )
+    assert tech(assess(inputs), "spring-web")["level"] == LEVEL_OBSERVED

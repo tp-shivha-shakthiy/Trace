@@ -66,7 +66,7 @@ from app.models import (
 )
 from app.services.deep.coverage import repository_commit_coverage
 
-RULES_VERSION = "m2.3-backend-2"
+RULES_VERSION = "m2.3-backend-3"
 
 # Per-signal evidence list cap (totals are always reported in full).
 EVIDENCE_CAP = 50
@@ -353,15 +353,20 @@ PERSISTENCE_FILENAMES = frozenset(
 GENERIC_PERSISTENCE_DIRS = frozenset({"models"})
 GENERIC_PERSISTENCE_FILENAMES = frozenset({"models.py"})
 PERSISTENCE_NAME_RE = re.compile(
-    r"((repository|entity|dao)\.(java|kt|cs)$)|(\.(entity|model)\.(ts|js)$)"
-    r"|(^(ormconfig|knexfile)\.)"
+    r"(\.(entity|model)\.(ts|js)$)|(^(ormconfig|knexfile)\.)"
 )
+# Class-name suffixes, matched on the original-case name: UserRepository.java
+# but not Identity.java.
+PERSISTENCE_CLASS_NAME_RE = re.compile(r"(Repository|Entity|Dao|DAO)\.(java|kt|cs)$")
 
 TEST_NAME_RE = re.compile(
     r"(^test_.*\.py$)|(_test\.py$)|(^conftest\.py$)|(_test\.go$)"
-    r"|(\.(test|spec)\.(ts|js|mjs|cjs)$)|((tests?|it)\.(java|kt)$)"
-    r"|(_spec\.rb$)|(_test\.rb$)|(test\.php$)|(tests\.cs$)"
+    r"|(\.(test|spec)\.(ts|js|mjs|cjs)$)|(_spec\.rb$)|(_test\.rb$)"
 )
+# Class-name suffixes, matched on the original-case name: UserTest.java,
+# UserIT.kt, UserTest.php, UserTests.cs, but not Audit.java, Unit.kt or
+# Latest.php.
+TEST_CLASS_NAME_RE = re.compile(r"((Tests?|IT)\.(java|kt)$)|(Test\.php$)|(Tests\.cs$)")
 TEST_DIRS = frozenset({"tests", "test", "__tests__", "spec"})
 
 
@@ -417,6 +422,7 @@ def classify_path(path: str) -> PathClass:
 
     is_test = family != NEUTRAL and (
         bool(TEST_NAME_RE.search(lower))
+        or bool(TEST_CLASS_NAME_RE.search(name))
         or bool(dirset & TEST_DIRS)
         or "/src/test/" in f"/{path}"
     )
@@ -453,7 +459,11 @@ def classify_path(path: str) -> PathClass:
     if dirset & PERSISTENCE_DIRS:
         categories.add(CATEGORY_PERSISTENCE)
         rules.append("persistence:persistence_directory")
-    if lower in PERSISTENCE_FILENAMES or PERSISTENCE_NAME_RE.search(lower):
+    if (
+        lower in PERSISTENCE_FILENAMES
+        or PERSISTENCE_NAME_RE.search(lower)
+        or PERSISTENCE_CLASS_NAME_RE.search(name)
+    ):
         categories.add(CATEGORY_PERSISTENCE)
         rules.append("persistence:persistence_filename")
     if dirset & GENERIC_PERSISTENCE_DIRS or lower in GENERIC_PERSISTENCE_FILENAMES:
@@ -769,7 +779,7 @@ TECHNOLOGIES: tuple[Technology, ...] = (
             "org.springframework.boot:spring-boot-starter-web",
             "org.springframework.boot:spring-boot-starter-webflux",
         ],
-        usage=r"controller\.(java|kt)$",
+        usage=r"Controller\.(java|kt)$",
         usage_explanation="Spring controller class by naming convention.",
     ),
     _t(
@@ -778,7 +788,7 @@ TECHNOLOGIES: tuple[Technology, ...] = (
         KIND_ORM,
         ["maven"],
         ["org.springframework.boot:spring-boot-starter-data-jpa"],
-        usage=r"repository\.(java|kt)$",
+        usage=r"Repository\.(java|kt)$",
         usage_explanation="Spring Data repository interface by naming convention.",
     ),
     _t(
@@ -1234,7 +1244,10 @@ def assess(inputs: Inputs) -> dict[str, Any]:
                 )
                 continue
             entries.append((category, f, c, scope, supported))
-            if scope is not None:
+            # Only dependency-supported code makes a scope a backend scope
+            # for tests; an unsupported convention match (an API client's
+            # api.py, a db.py helper) is not enough to call its tests backend.
+            if supported and scope is not None:
                 backend_scopes_with_code.add((f.repository_id, scope.directory))
     for f, c, pclass, scope in qualifying:
         if CATEGORY_TESTING not in pclass.categories:
