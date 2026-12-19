@@ -366,6 +366,11 @@ describe("coverage and limitations", () => {
     renderPage([withAssessment({})]);
     const panel = await screen.findByRole("region", { name: "Excluded records" });
     expect(within(panel).getByText(/Listing 1 of 140/)).toBeTruthy();
+    // Names only what the API lists: no claim that lock or generated files appear here.
+    const description = within(panel).getByText(/Commits and changed files the rules set aside/);
+    expect(description.textContent).toMatch(/generic paths without a matching dependency/);
+    expect(description.textContent).toMatch(/Vendored, lock and generated files are skipped without being listed/);
+    expect(description.textContent).not.toMatch(/Your commits/);
     // Once in the by-reason summary, once on the listed record.
     expect(within(panel).getAllByText("Merge commit")).toHaveLength(2);
   });

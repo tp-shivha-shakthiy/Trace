@@ -698,7 +698,7 @@ export function ExcludedPanel({
   return (
     <Panel
       title="Excluded records"
-      description="Your commits and files the rules set aside, such as merges, lock files and generated code. They never count as evidence."
+      description="Commits and changed files the rules set aside: merge commits, commits with missing or uncertain parent data, commits not verified as yours, removed, binary or rename-only files, and generic paths without a matching dependency. They never count as evidence. Vendored, lock and generated files are skipped without being listed."
       footer={
         total > excluded.length
           ? `Listing ${formatNumber(excluded.length)} of ${formatNumber(total)} (the API lists at most 100). Source: excluded[], excluded_by_reason`
