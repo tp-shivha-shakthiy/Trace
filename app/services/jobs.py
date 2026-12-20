@@ -33,8 +33,13 @@ sync are retried by ``GitHubClient``.
 plus pause and resume:
 
 * a deep job is created only after a succeeded, token-backed profile sync of
-  the requester's own account, and only when ``deep_sync_enabled``; a
-  partial unique index allows one queued or running deep job per owner;
+  the requester's own account, and only when ``deep_sync_enabled`` and the
+  account's GitHub id is in ``deep_sync_allowed_github_ids`` (default deny);
+  a partial unique index allows one queued or running deep job per owner;
+* the same check runs again when a deep job is claimed and in every recovery
+  sweep: a queued or paused deep job that is no longer permitted (deep sync
+  turned off, or the account removed from the allowlist) is marked failed
+  instead of starting. A running slice finishes its slice first;
 * the worker runs it in **slices** shorter than the job timeout. A slice
   that uses up its time re-queues the job at once (``paused_reason =
   'time_slice'``); a rate-limit pause re-queues it with ``not_before`` set
@@ -85,6 +90,9 @@ INTERRUPTED_MESSAGE = (
     "interrupted: the worker stopped or crashed before the sync finished"
 )
 PAUSED_TIME_SLICE = "time_slice"
+DEEP_NOT_PERMITTED_MESSAGE = (
+    "deep sync is not enabled for this account; it was not started"
+)
 # A deep slice leaves this share of the job timeout unused, so it always ends
 # (and re-queues) well before the timeout or the stale-job sweep fires.
 DEEP_SLICE_TIMEOUT_SHARE = 0.8
@@ -140,6 +148,15 @@ class IngestionJobWorker:
         if self._tasks:
             return
         logger.info("starting %d ingestion workers", self._concurrency)
+        if self._settings.deep_sync_enabled:
+            allowed = len(self._settings.deep_sync_allowed_ids)
+            if allowed:
+                logger.info("deep sync enabled for %d allowlisted account(s)", allowed)
+            else:
+                logger.warning(
+                    "deep sync is enabled but the allowlist is empty: "
+                    "no deep job will be created or run"
+                )
         self._tasks = [
             asyncio.create_task(self._worker(index), name=f"ingestion-{index}")
             for index in range(self._concurrency)
@@ -196,6 +213,39 @@ class IngestionJobWorker:
     async def recover_jobs(self) -> tuple[list[str], list[str]]:
         """Run one recovery sweep; return (re-enqueued ids, failed ids)."""
         async with self._session_factory() as session:
+            # Queued (or paused) deep jobs that are no longer permitted fail
+            # here, whatever their not_before, so none of them is re-enqueued.
+            pending_deep = (
+                await session.execute(
+                    select(SyncJob.id, Developer.github_id)
+                    .outerjoin(Developer, Developer.id == SyncJob.owner_id)
+                    .where(SyncJob.kind == JOB_KIND_DEEP, SyncJob.status == JOB_QUEUED)
+                )
+            ).all()
+            denied_ids = [
+                job_id
+                for job_id, github_id in pending_deep
+                if not self._settings.deep_sync_permits(github_id)
+            ]
+            denied: list[str] = []
+            if denied_ids:
+                denied = list(
+                    (
+                        await session.scalars(
+                            update(SyncJob)
+                            .where(
+                                SyncJob.id.in_(denied_ids),
+                                SyncJob.status == JOB_QUEUED,
+                            )
+                            .values(
+                                status=JOB_FAILED,
+                                error_message=DEEP_NOT_PERMITTED_MESSAGE,
+                                finished_at=func.now(),
+                            )
+                            .returning(SyncJob.id)
+                        )
+                    ).all()
+                )
             stale = (
                 await session.scalars(
                     update(SyncJob)
@@ -226,11 +276,13 @@ class IngestionJobWorker:
             await session.commit()
         for job_id in stale:
             logger.warning("job %s marked failed: %s", job_id, INTERRUPTED_MESSAGE)
+        for job_id in denied:
+            logger.warning("deep job %s marked failed: not permitted", job_id)
         requeued = [job_id for job_id in queued if job_id not in self._held]
         for job_id in requeued:
             logger.info("re-enqueueing queued job %s", job_id)
             await self._enqueue(job_id)
-        return requeued, list(stale)
+        return requeued, list(stale) + denied
 
     async def _enqueue(self, job_id: str) -> None:
         self._held.add(job_id)
@@ -375,10 +427,11 @@ class IngestionJobWorker:
     ) -> str | None:
         """Queue a deep job after a token-backed sync of the owner's account.
 
-        Only when deep sync is enabled, the profile job ran with the owner's
-        token, and the synced developer is the owner (deep sync reads the
-        owner's own repositories only). The partial unique index keeps at
-        most one deep job queued or running per owner.
+        Only when deep sync is enabled for the owner's GitHub account (the
+        allowlist), the profile job ran with the owner's token, and the synced
+        developer is the owner (deep sync reads the owner's own repositories
+        only). The partial unique index keeps at most one deep job queued or
+        running per owner.
         """
         if not (
             self._settings.deep_sync_enabled
@@ -387,6 +440,11 @@ class IngestionJobWorker:
             and profile_job.owner_id is not None
             and profile_job.owner_id == developer_id
         ):
+            return None
+        github_id = await session.scalar(
+            select(Developer.github_id).where(Developer.id == developer_id)
+        )
+        if not self._settings.deep_sync_permits(github_id):
             return None
         return await session.scalar(
             pg_insert(SyncJob)
@@ -412,6 +470,11 @@ class IngestionJobWorker:
 
     async def _run_deep(self, job: SyncJob) -> None:
         job_id = job.id
+        if not self._settings.deep_sync_permits(
+            await self._owner_github_id(job.owner_id)
+        ):
+            await self._mark_failed(job_id, DEEP_NOT_PERMITTED_MESSAGE)
+            return
         token = await self._owner_token(job.owner_id)
         if not token or job.owner_id is None or job.owner_id != job.developer_id:
             await self._mark_failed(
@@ -481,6 +544,15 @@ class IngestionJobWorker:
             PAUSED_TIME_SLICE
         ):
             await self._enqueue(job_id)
+
+    async def _owner_github_id(self, owner_id: int | None) -> int | None:
+        """The owner's GitHub account id, which the allowlist is keyed by."""
+        if owner_id is None:
+            return None
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(Developer.github_id).where(Developer.id == owner_id)
+            )
 
     async def _owner_token(self, owner_id: int | None) -> str | None:
         """Return the requesting owner's stored OAuth token, if any.

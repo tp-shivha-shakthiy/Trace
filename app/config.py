@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     # Off by default: when false no deep job is ever created, so existing
     # deployments behave exactly as before until this is enabled explicitly.
     deep_sync_enabled: bool = False
+    # Default-deny allowlist of GitHub account ids (numeric, comma-separated)
+    # whose deep jobs may be created and run while deep sync is enabled. Empty
+    # means no account: enabling deep sync alone runs nothing. Ids, not
+    # logins, because a login can be renamed or reused by another account.
+    deep_sync_allowed_github_ids: str = ""
     # Initial historical window, in days.
     deep_history_days: int = 365
     # At most this many repositories (owned by the developer) are deep-synced.
@@ -105,6 +110,34 @@ class Settings(BaseSettings):
     # At least GitHub's 3,000-file ceiling, so any single commit fits a fresh
     # run's budget (a commit's files are written all at once or not at all).
     deep_file_rows_per_repo_run: int = 50_000
+
+    @field_validator("deep_sync_allowed_github_ids")
+    @classmethod
+    def _allowlist_is_github_ids(cls, value: str) -> str:
+        ids = [part for part in re.split(r"[\s,]+", value.strip()) if part]
+        for part in ids:
+            if not part.isdigit() or int(part) <= 0:
+                raise ValueError(
+                    "deep_sync_allowed_github_ids must list numeric GitHub "
+                    f"account ids separated by commas, got {part!r}"
+                )
+        return ",".join(str(i) for i in sorted({int(part) for part in ids}))
+
+    @property
+    def deep_sync_allowed_ids(self) -> frozenset[int]:
+        if not self.deep_sync_allowed_github_ids:
+            return frozenset()
+        return frozenset(
+            int(part) for part in self.deep_sync_allowed_github_ids.split(",")
+        )
+
+    def deep_sync_permits(self, github_id: int | None) -> bool:
+        """Whether deep jobs may be created and run for this GitHub account."""
+        return (
+            self.deep_sync_enabled
+            and github_id is not None
+            and github_id in self.deep_sync_allowed_ids
+        )
 
     @field_validator("deep_file_rows_per_repo_run")
     @classmethod
