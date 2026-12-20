@@ -1,7 +1,10 @@
 """Deep (M1.5) jobs in the background worker: creation, pause and resume.
 
 * a deep job is queued only after a succeeded, token-backed profile sync of
-  the owner's own account, and only when ``deep_sync_enabled``;
+  the owner's own account, and only when ``deep_sync_enabled`` and the
+  owner's GitHub id is allowlisted (default deny);
+* the allowlist is checked again when a deep job is claimed and in every
+  recovery sweep, so queued or paused jobs stop once they are not permitted;
 * a queued job with ``not_before`` in the future is neither claimed nor
   re-enqueued; once it is due, the recovery sweep re-enqueues it;
 * a paused slice re-queues the job with ``not_before`` and the rate-limit
@@ -14,6 +17,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 from app.config import Settings
 from app.errors import GitHubApiError
 from app.github import GitHubClient
@@ -25,7 +29,7 @@ from app.services.deep.service import (
     OUTCOME_SLICED,
     DeepOutcome,
 )
-from app.services.jobs import IngestionJobWorker
+from app.services.jobs import DEEP_NOT_PERMITTED_MESSAGE, IngestionJobWorker
 from sqlalchemy import func, select, update
 from tests.conftest import TEST_DATABASE_URL, make_github_handler, make_user
 
@@ -58,7 +62,17 @@ class StubDeep:
         return self.outcomes.pop(0)
 
 
+# The owner in these tests is make_user()'s GitHub account.
+OWNER_GITHUB_ID = make_user()["id"]
+DEEP_ALLOWED = {
+    "deep_sync_enabled": True,
+    "deep_sync_allowed_github_ids": str(OWNER_GITHUB_ID),
+}
+
+
 def _worker(session_factory, *, deep=None, **settings) -> IngestionJobWorker:
+    """A worker with deep sync enabled for the owner, unless overridden."""
+    settings = {**DEEP_ALLOWED, **settings}
     return IngestionJobWorker(
         session_factory,
         _github(),
@@ -112,7 +126,7 @@ async def _deep_jobs(session_factory, owner_id: int) -> list[SyncJob]:
 
 async def test_deep_job_follows_own_token_backed_profile_sync(session_factory):
     owner = await _owner(session_factory)
-    worker = _worker(session_factory, deep_sync_enabled=True)
+    worker = _worker(session_factory)
 
     await worker._run_claimed(await _profile_job(session_factory, owner))
     (deep,) = await _deep_jobs(session_factory, owner)
@@ -126,10 +140,10 @@ async def test_deep_job_follows_own_token_backed_profile_sync(session_factory):
 
 async def test_no_deep_job_when_disabled_or_not_token_backed(session_factory):
     owner = await _owner(session_factory)
-    await _worker(session_factory)._run_claimed(
+    await _worker(session_factory, deep_sync_enabled=False)._run_claimed(
         await _profile_job(session_factory, owner)
     )
-    await _worker(session_factory, deep_sync_enabled=True)._run_claimed(
+    await _worker(session_factory)._run_claimed(
         await _profile_job(session_factory, owner, use_token=False)
     )
     assert await _deep_jobs(session_factory, owner) == []
@@ -250,7 +264,7 @@ async def test_profile_coverage_ignores_deep_jobs(session_factory):
     from app.services.sync_coverage import IngestionLimits, latest_coverage
 
     owner = await _owner(session_factory)
-    worker = _worker(session_factory)
+    worker = _worker(session_factory, deep_sync_enabled=False)
     await worker._run_claimed(await _profile_job(session_factory, owner))
     await _queued_deep(session_factory, owner)
 
@@ -324,3 +338,129 @@ async def test_paced_wait_pause_requeues_durably_and_resumes_when_due(
     await worker._run_claimed(await worker._claim(job_id))
     async with session_factory() as session:
         assert (await session.get(SyncJob, job_id)).status == "succeeded"
+
+
+# --- M2.4: default-deny deep-sync allowlist ----------------------------------
+
+
+async def _stored(session_factory, job_id: str) -> SyncJob:
+    async with session_factory() as session:
+        return await session.get(SyncJob, job_id)
+
+
+async def test_allowlisted_owner_gets_a_deep_job(session_factory):
+    owner = await _owner(session_factory)
+    worker = _worker(
+        session_factory,
+        deep_sync_allowed_github_ids=f"999, {OWNER_GITHUB_ID}",
+    )
+    await worker._run_claimed(await _profile_job(session_factory, owner))
+    assert len(await _deep_jobs(session_factory, owner)) == 1
+
+
+async def test_empty_allowlist_creates_no_deep_job(session_factory):
+    owner = await _owner(session_factory)
+    worker = _worker(session_factory, deep_sync_allowed_github_ids="")
+    await worker._run_claimed(await _profile_job(session_factory, owner))
+    assert await _deep_jobs(session_factory, owner) == []
+
+
+async def test_account_not_on_the_allowlist_gets_no_deep_job(session_factory):
+    owner = await _owner(session_factory)
+    worker = _worker(
+        session_factory, deep_sync_allowed_github_ids=str(OWNER_GITHUB_ID + 1)
+    )
+    await worker._run_claimed(await _profile_job(session_factory, owner))
+    assert await _deep_jobs(session_factory, owner) == []
+
+
+async def test_allowlisted_owner_still_needs_deep_sync_enabled(session_factory):
+    owner = await _owner(session_factory)
+    worker = _worker(session_factory, deep_sync_enabled=False)
+    await worker._run_claimed(await _profile_job(session_factory, owner))
+    assert await _deep_jobs(session_factory, owner) == []
+
+
+@pytest.mark.parametrize(
+    "denied",
+    [
+        {"deep_sync_enabled": False},
+        {"deep_sync_allowed_github_ids": ""},
+        {"deep_sync_allowed_github_ids": str(OWNER_GITHUB_ID + 1)},
+    ],
+    ids=["disabled", "empty-allowlist", "not-allowlisted"],
+)
+async def test_claimed_deep_job_not_permitted_fails_without_running(
+    session_factory, denied
+):
+    """A job queued while permitted does not start once it is not."""
+    owner = await _owner(session_factory)
+    job_id = await _queued_deep(session_factory, owner)
+    deep = StubDeep(DeepOutcome(OUTCOME_COMPLETED, incomplete=False))
+    worker = _worker(session_factory, deep=deep, **denied)
+
+    await worker._run_claimed(await worker._claim(job_id))
+
+    stored = await _stored(session_factory, job_id)
+    assert stored.status == "failed"
+    assert stored.error_message == DEEP_NOT_PERMITTED_MESSAGE
+    assert stored.finished_at is not None
+    assert deep.calls == []
+
+
+async def test_recovery_fails_queued_and_paused_deep_jobs_when_disabled(
+    session_factory,
+):
+    owner = await _owner(session_factory)
+    paused = await _queued_deep(
+        session_factory,
+        owner,
+        not_before=datetime.now(UTC) + timedelta(hours=1),
+        paused_reason="primary_limit",
+    )
+    worker = _worker(session_factory, deep_sync_enabled=False)
+
+    requeued, failed = await worker.recover_jobs()
+
+    assert paused not in requeued and failed == [paused]
+    stored = await _stored(session_factory, paused)
+    assert (stored.status, stored.error_message) == (
+        "failed",
+        DEEP_NOT_PERMITTED_MESSAGE,
+    )
+    assert paused not in worker._held
+
+
+async def test_recovery_fails_due_deep_job_of_account_removed_from_allowlist(
+    session_factory,
+):
+    owner = await _owner(session_factory)
+    job_id = await _queued_deep(session_factory, owner)
+    worker = _worker(session_factory, deep_sync_allowed_github_ids="")
+
+    requeued, failed = await worker.recover_jobs()
+
+    assert job_id not in requeued and failed == [job_id]
+    assert (await _stored(session_factory, job_id)).status == "failed"
+
+
+async def test_recovery_keeps_permitted_deep_jobs_and_profile_jobs(
+    session_factory,
+):
+    owner = await _owner(session_factory)
+    deep_id = await _queued_deep(session_factory, owner)
+    async with session_factory() as session, session.begin():
+        profile = SyncJob(
+            developer_username="octocat", owner_id=owner, use_token=True
+        )
+        session.add(profile)
+
+    permitted = _worker(session_factory)
+    requeued, failed = await permitted.recover_jobs()
+    assert set(requeued) == {deep_id, profile.id} and failed == []
+
+    # Turning deep sync off never touches profile (non-deep) jobs.
+    disabled = _worker(session_factory, deep_sync_enabled=False)
+    _requeued, failed = await disabled.recover_jobs()
+    assert failed == [deep_id]
+    assert (await _stored(session_factory, profile.id)).status == "queued"
