@@ -96,8 +96,10 @@ async def test_repeated_jobs_do_not_duplicate(session_factory, test_settings):
 
     await worker.start()
     try:
+        job_ids = []
         for _ in range(2):
             job_id = await worker.create_and_enqueue("octocat")
+            job_ids.append(job_id)
 
             async def done(jid=job_id):
                 job = await worker.get_job(jid)
@@ -107,7 +109,13 @@ async def test_repeated_jobs_do_not_duplicate(session_factory, test_settings):
 
         jobs = []
         async with session_factory() as session:
-            stored = list(await session.scalars(select(SyncJob)))
+            # The first job stores the events and the second finds them all
+            # stored, so the order matters. Without ORDER BY, PostgreSQL
+            # returns rows by storage position, which space reuse can reverse.
+            stored = list(
+                await session.scalars(select(SyncJob).order_by(SyncJob.created_at))
+            )
+            assert [j.id for j in stored] == job_ids
             jobs = [(j.status, j.events_persisted, j.events_duplicates) for j in stored]
 
         assert all(status == "succeeded" for status, _, _ in jobs)
