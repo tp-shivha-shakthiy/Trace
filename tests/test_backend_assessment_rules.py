@@ -808,10 +808,10 @@ def test_insufficient_summary_does_not_imply_missing_ability():
     assert "not evidence that you lack this ability" in s["summary"]
 
 
-def test_rules_version_was_bumped_for_unclassified_reporting():
+def test_rules_version_was_bumped_for_pull_request_linking():
     from app.services.backend_assessment import RULES_VERSION
 
-    assert RULES_VERSION == "m2.5-backend-4"
+    assert RULES_VERSION == "m2.6-backend-5"
 
 
 # M4: repository coverage state from repository_sync_state.
@@ -1303,3 +1303,425 @@ def test_candidates_are_capped_ordered_and_deterministic():
     files = random.Random(1).sample(inputs.files, len(inputs.files))
     shuffled = replace(inputs, files=files)
     assert assess(shuffled)["unclassified"] == result["unclassified"]
+
+
+# M2.6: the technology index must answer exactly like a scan of the catalogue.
+
+
+def scan_catalogue(technologies, ecosystem: str, name: str):
+    """The reference lookup: the first catalogue entry that matches."""
+    lowered = name.lower()
+    for t in technologies:
+        if ecosystem in t.ecosystems and (
+            lowered in t.names
+            or any(lowered == p or lowered.startswith(p + "/") for p in t.prefixes)
+        ):
+            return t
+    return None
+
+
+def test_technology_index_matches_a_catalogue_scan():
+    from app.services.backend_assessment import TECHNOLOGIES, match_technology
+
+    ecosystems = {e for t in TECHNOLOGIES for e in t.ecosystems} | {"unknown"}
+    known = {n for t in TECHNOLOGIES for n in (*t.names, *t.prefixes)}
+    names = {"", "/", "//", "left-pad", "@scope/unknown"}
+    for n in known:
+        names |= {n, n.upper(), f"{n}/", f"{n}/v2/x", f"{n}x", f"x/{n}", f"/{n}"}
+    for ecosystem in ecosystems:
+        for name in names:
+            expected = scan_catalogue(TECHNOLOGIES, ecosystem, name)
+            assert match_technology(ecosystem, name) is expected, (ecosystem, name)
+
+
+def test_technology_index_keeps_catalogue_order_between_names_and_prefixes():
+    from app.services.backend_assessment import KIND_WEB, TechnologyIndex, _t
+
+    by_prefix = _t("p", "P", KIND_WEB, ["go"], [], prefixes=("a/b",))
+    by_name = _t("n", "N", KIND_WEB, ["go"], ["a/b/c"])
+    for catalogue in ((by_prefix, by_name), (by_name, by_prefix)):
+        index = TechnologyIndex(catalogue)
+        for name in ("a/b", "a/b/c", "a/b/c/d", "a/bc", "a"):
+            assert index.match("go", name) is scan_catalogue(catalogue, "go", name)
+
+
+def test_assessment_is_identical_with_and_without_the_index(monkeypatch):
+    from app.services import backend_assessment as module
+
+    inputs = merge_inputs(
+        fastapi_repo(1, 1, ["app/api/a.py", "app/api/b.py", "tests/test_a.py"]),
+        project(
+            [(1, "server/app.module.ts"), (2, "backend/server.js")],
+            [npm("package.json", "@nestjs/core", "express", "jest", "left-pad")],
+            repo=2,
+        ),
+    )
+    indexed = assess(inputs)
+    monkeypatch.setattr(
+        module,
+        "match_technology",
+        lambda e, n: scan_catalogue(module.TECHNOLOGIES, e, n),
+    )
+    assert assess(inputs) == indexed
+
+
+def test_lookups_leave_nothing_behind():
+    """No user data is cached: unknown names do not grow the index."""
+    from app.services import backend_assessment as module
+
+    index = module._TECHNOLOGY_INDEX
+    before = (dict(index._names), dict(index._prefixes))
+    for i in range(50):
+        module.match_technology("npm", f"private-package-{i}")
+    assert (index._names, index._prefixes) == before
+
+
+# M2.6: pull requests are linked by the commits their merge brought in.
+
+API = "app/api/a.py"
+
+
+def history(*rows, files=None, pulls=()) -> Inputs:
+    """rows: (name, parents, day). Each name's file defaults to a README."""
+    inputs = fastapi_repo(1, 1, [])
+    inputs.commits = [
+        commit(1, name, parents=tuple(sha(p) for p in parents), days=day)
+        for name, parents, day in rows
+    ]
+    inputs.files = [
+        file(1, name, (files or {}).get(name, "README.md"))
+        for name, _parents, _day in rows
+    ]
+    inputs.pulls = list(pulls)
+    return inputs
+
+
+def pull(number: int, head: str, merged: float | None, **kw) -> PullRec:
+    merged_at = None if merged is None else T0 + timedelta(days=merged)
+    state = "open" if merged is None else "closed"
+    values = {"head_shas": (sha(head),), **kw}
+    return PullRec(1, number, f"PR {number}", True, state, T0, merged_at, **values)
+
+
+def linked(result: dict) -> dict[int, list[str]]:
+    return {
+        e["number"]: [r.split("linked_")[1] for r in e["rules"] if "linked_" in r]
+        for e in result["evidence"]
+        if e["type"] == "pull_request"
+    }
+
+
+# root - base ------------- merge
+#          \- early - head -/
+BRANCH = (("root", ["gone"], 1), ("base", ["root"], 2), ("early", ["base"], 3),
+          ("head", ["early"], 4))
+MERGED = (*BRANCH, ("merge", ["base", "head"], 5))
+
+
+def test_an_earlier_commit_links_a_merged_pull_request():
+    result = assess(history(*MERGED, files={"early": API}, pulls=[pull(1, "head", 5)]))
+    assert linked(result) == {1: ["api"]}
+    api = signal(result, "api")
+    assert api["corroboration_ids"] == [pull_evidence_id(1, 1)]
+    assert api["strength"] == "limited"
+    metrics = signal(result, "pull_requests")["metrics"]
+    assert metrics["authored_linked"] == metrics["authored_merged_linked"] == 1
+    assert metrics["authored_relevance_unknown"] == 0
+
+
+def test_commits_already_in_the_base_do_not_link():
+    files = {"root": API, "base": "app/api/b.py"}
+    result = assess(history(*MERGED, files=files, pulls=[pull(1, "head", 5)]))
+    assert signal(result, "api")["strength"] == "limited"
+    assert linked(result) == {1: []}
+
+
+@pytest.mark.parametrize("author", [2, None])
+def test_a_collaborators_commit_in_your_pull_request_does_not_link(author):
+    inputs = history(*MERGED, files={"early": API}, pulls=[pull(1, "head", 5)])
+    inputs.commits = [
+        replace(c, author_github_id=author) if c.sha == sha("early") else c
+        for c in inputs.commits
+    ]
+    result = assess(inputs)
+    assert linked(result) == {1: []}
+    assert signal(result, "api")["strength"] == "insufficient"
+
+
+def test_a_collaborators_pull_request_never_links():
+    theirs = replace(pull(1, "head", 5), developer_authored=False)
+    result = assess(history(*MERGED, files={"early": API}, pulls=[theirs]))
+    assert linked(result) == {}
+    assert signal(result, "api")["corroboration_ids"] == []
+
+
+def test_an_unstored_collaborator_commit_hides_what_lies_behind_it():
+    # head -> (not stored) -> early: only what is reached is considered.
+    rows = [r if r[0] != "head" else ("head", ["theirs"], 4) for r in MERGED]
+    result = assess(history(*rows, files={"early": API}, pulls=[pull(1, "head", 5)]))
+    assert linked(result) == {1: []}
+
+
+def test_squash_and_rebase_merges_do_not_link_earlier_commits():
+    squash = (*BRANCH[:2], ("squashed", ["base"], 5))
+    rebase = (*BRANCH[:2], ("early2", ["base"], 5), ("head2", ["early2"], 5.0001))
+    for rows, api_commit in ((squash, "squashed"), (rebase, "early2")):
+        result = assess(
+            history(*rows, files={api_commit: API}, pulls=[pull(1, "head", 5)])
+        )
+        assert linked(result) == {1: []}
+        assert signal(result, "api")["strength"] == "limited"
+
+
+def test_stacked_pull_requests_link_their_own_commits():
+    # PR 1 (a) merges into main; PR 2 (b) is stacked on a and merges into it.
+    rows = (
+        ("base", ["gone"], 1),
+        ("a", ["base"], 2),
+        ("b1", ["a"], 3),
+        ("b2", ["b1"], 4),
+        ("into_a", ["a", "b2"], 5),
+        ("into_main", ["base", "into_a"], 6),
+    )
+    pulls = [pull(1, "into_a", 6), pull(2, "b2", 5)]
+    # PR 1 contains PR 2's commits once that is merged into it, as on GitHub.
+    result = assess(history(*rows, files={"b1": API}, pulls=pulls))
+    assert linked(result) == {1: ["api"], 2: ["api"]}
+    # PR 2 is not credited with the work of the branch it is stacked on.
+    result = assess(history(*rows, files={"a": API}, pulls=pulls))
+    assert linked(result) == {1: ["api"], 2: []}
+
+
+def test_unmerged_pull_requests_link_only_by_their_head():
+    rows = (*BRANCH, ("merge", ["base", "head"], 5))
+    early = assess(history(*rows, files={"early": API}, pulls=[pull(1, "head", None)]))
+    assert linked(early) == {1: []}
+    head = assess(history(*rows, files={"head": API}, pulls=[pull(1, "head", None)]))
+    assert linked(head) == {1: ["api"]}
+    assert signal(head, "api")["corroboration_ids"] == []
+
+
+def test_rewritten_or_missing_history_does_not_link():
+    files = {"early": API}
+    # The head was rewritten: its SHA is in no stored commit.
+    result = assess(history(*MERGED, files=files, pulls=[pull(1, "old-head", 5)]))
+    assert linked(result) == {1: []}
+    # The base, or the head itself, is not stored.
+    for missing in ("base", "head"):
+        rows = [r for r in MERGED if r[0] != missing]
+        result = assess(history(*rows, files=files, pulls=[pull(1, "head", 5)]))
+        assert linked(result) == {1: []}, missing
+    # No head SHA was recorded at all.
+    result = assess(history(*MERGED, files=files, pulls=[pull(1, "", 5, head_shas=())]))
+    assert linked(result) == {1: []}
+
+
+def test_a_commit_that_may_be_behind_a_hole_in_the_base_does_not_link():
+    # main: shared - (theirs, not stored) - base. The branch starts at shared,
+    # which is in the base, but the stored records cannot show it.
+    rows = (
+        ("shared", ["gone"], 1),
+        ("base", ["theirs"], 3),
+        ("early", ["shared"], 4),
+        ("head", ["early"], 5),
+        ("merge", ["base", "head"], 6),
+    )
+    pulls = [pull(1, "head", 6)]
+    assert linked(assess(history(*rows, files={"shared": API}, pulls=pulls))) == {1: []}
+    assert linked(assess(history(*rows, files={"early": API}, pulls=pulls))) == {
+        1: ["api"]
+    }
+
+
+def test_a_later_merge_of_the_same_head_is_not_the_pull_requests_merge():
+    # Squash-merged on day 5; the branch was merged elsewhere on day 6, from a
+    # base that lacks "early".
+    rows = (*BRANCH, ("elsewhere", ["root", "head"], 6))
+    result = assess(history(*rows, files={"early": API}, pulls=[pull(1, "head", 5)]))
+    assert linked(result) == {1: []}
+
+
+SECOND = 1 / 86400  # in days
+
+# One branch merged into main, which has "old", and seconds later into release,
+# which does not: only the second pull request brought "old" in.
+#
+# root - old ---------- into_main
+#    \      \- head -<
+#     \- release ------ into_release
+TWO_TARGETS = (("root", ["gone"], 1), ("old", ["root"], 2), ("release", ["root"], 3),
+               ("head", ["old"], 4), ("into_main", ["old", "head"], 5),
+               ("into_release", ["release", "head"], 5 + SECOND))
+
+
+@pytest.mark.parametrize("delay", [0, 1])
+def test_one_head_merged_into_two_branches_seconds_apart_is_not_guessed(delay):
+    # GitHub may record merged_at a second after the merge commit's date, which
+    # makes the other merge the nearest one.
+    pulls = [
+        pull(1, "head", 5 + delay * SECOND),
+        pull(2, "head", 5 + (1 + delay) * SECOND),
+    ]
+    for ordered in (pulls, pulls[::-1]):
+        result = assess(history(*TWO_TARGETS, files={"old": API}, pulls=ordered))
+        assert linked(result) == {1: [], 2: []}
+        api = signal(result, "api")
+        assert api["corroboration_ids"] == []
+        assert api["strength"] == "limited"
+        metrics = signal(result, "pull_requests")["metrics"]
+        assert metrics["authored_linked"] == 0
+        assert metrics["authored_relevance_unknown"] == 2
+
+
+@pytest.mark.parametrize("yours", [True, False])
+def test_another_pull_requests_merge_does_not_stand_in_for_a_missing_one(yours):
+    # A collaborator merged PR 1, so that merge is not stored. The only merge
+    # of the head in reach is PR 2's, whoever opened PR 2.
+    rows = [r for r in TWO_TARGETS if r[0] != "into_main"]
+    other = replace(pull(2, "head", 5 + SECOND), developer_authored=yours)
+    pulls = [pull(1, "head", 5 - 40 * SECOND), other]
+    result = assess(history(*rows, files={"old": API}, pulls=pulls))
+    assert linked(result) == ({1: [], 2: []} if yours else {1: []})
+    assert signal(result, "api")["corroboration_ids"] == []
+
+
+def test_two_pull_requests_do_not_share_one_merge():
+    pulls = [pull(1, "head", 5), pull(2, "head", 5 + 2 * SECOND)]
+    result = assess(history(*MERGED, files={"early": API}, pulls=pulls))
+    assert linked(result) == {1: [], 2: []}
+    # Their head is in both for certain, so it still links both.
+    result = assess(history(*MERGED, files={"head": API}, pulls=pulls))
+    assert linked(result) == {1: ["api"], 2: ["api"]}
+
+
+def test_two_merges_in_reach_are_ambiguous_without_a_second_pull_request():
+    # The second merge's pull request is unknown (or there is none).
+    pulls = [pull(1, "head", 5 + SECOND)]
+    result = assess(history(*TWO_TARGETS, files={"old": API}, pulls=pulls))
+    assert linked(result) == {1: []}
+    # So are two recorded heads of one pull request, each merged in reach.
+    rows = (*BRANCH, ("m1", ["root", "early"], 5), ("m2", ["base", "head"], 5 + SECOND))
+    pr = pull(1, "head", 5 + SECOND, head_shas=(sha("early"), sha("head")))
+    result = assess(history(*rows, files={"base": API}, pulls=[pr]))
+    assert linked(result) == {1: []}
+
+
+def test_a_shared_head_links_when_only_one_pull_request_can_own_the_merge():
+    files = {"early": API}
+    # Open, or merged a day later: neither can be this merge's pull request.
+    for other in (pull(2, "head", None), pull(2, "head", 6)):
+        result = assess(
+            history(*MERGED, files=files, pulls=[pull(1, "head", 5), other])
+        )
+        assert linked(result) == {1: ["api"], 2: []}
+    # The same branch merged into two targets a day apart: each has its own.
+    rows = (*TWO_TARGETS[:-1], ("into_release", ["release", "head"], 6))
+    pulls = [pull(1, "head", 5), pull(2, "head", 6)]
+    result = assess(history(*rows, files={"old": API}, pulls=pulls))
+    assert linked(result) == {1: [], 2: ["api"]}
+
+
+def test_pull_requests_merged_seconds_apart_into_one_branch_keep_their_own_commits():
+    rows = (
+        ("base", ["gone"], 1),
+        ("a1", ["base"], 2),
+        ("a2", ["a1"], 3),
+        ("b1", ["base"], 2.5),
+        ("b2", ["b1"], 3.5),
+        ("merge_a", ["base", "a2"], 5),
+        ("merge_b", ["merge_a", "b2"], 5 + 2 * SECOND),
+    )
+    pulls = [pull(1, "a2", 5), pull(2, "b2", 5 + 2 * SECOND)]
+    for name, expected in (
+        ("a1", {1: ["api"], 2: []}),
+        ("b1", {1: [], 2: ["api"]}),
+        ("base", {1: [], 2: []}),
+    ):
+        for ordered in (pulls, pulls[::-1]):
+            result = assess(history(*rows, files={name: API}, pulls=ordered))
+            assert linked(result) == expected, name
+            owners = [pull_evidence_id(1, n) for n, cats in expected.items() if cats]
+            assert signal(result, "api")["corroboration_ids"] == owners
+
+
+def test_a_pull_request_is_listed_and_counted_once():
+    files = {"early": API, "head": "app/api/b.py"}
+    pr = pull(1, "head", 5, head_shas=(sha("early"), sha("head")))
+    result = assess(history(*MERGED, files=files, pulls=[pr]))
+    ids = [e["id"] for e in result["evidence"]]
+    assert len(ids) == len(set(ids))
+    assert signal(result, "api")["corroboration_ids"] == [pull_evidence_id(1, 1)]
+    assert signal(result, "pull_requests")["metrics"]["authored_linked"] == 1
+
+
+def test_pull_request_linking_leaves_everything_else_unchanged():
+    files = {"early": API, "head": "app/api/b.py", "base": "app/api/c.py"}
+    with_pull = assess(history(*MERGED, files=files, pulls=[pull(1, "head", 5)]))
+    without = assess(history(*MERGED, files=files))
+    for key in ("ownership", "technologies", "excluded", "unclassified"):
+        assert with_pull[key] == without[key]
+    for a, b in zip(with_pull["signals"], without["signals"], strict=True):
+        if a["key"] != "pull_requests":
+            assert {**a, "corroboration_ids": []} == b
+
+
+def test_commit_graph_survives_cycles_and_long_histories():
+    from app.services.backend_assessment import CommitGraph
+
+    loop = [
+        commit(1, "x", parents=(sha("y"),), days=1),
+        commit(1, "y", parents=(sha("x"),), days=1),
+    ]
+    assert CommitGraph(loop).pull_commits([pull(1, "x", 1)]) == {}
+    n = 3000
+    rows = [commit(1, i, parents=(sha(i - 1),), days=i) for i in range(1, n)]
+    rows.append(commit(1, "m", parents=(sha(10), sha(n - 1)), days=n))
+    brought = CommitGraph(rows).pull_commits([pull(1, n - 1, n)])
+    assert brought == {1: {sha(i) for i in range(11, n)}}
+
+
+# M2.6: which exclusions are listed.
+
+
+def test_every_exclusion_reason_is_listed_and_merges_come_last():
+    from app.services.backend_assessment import EXCLUDED_CAP, EXCLUDED_MIN_PER_REASON
+
+    n = EXCLUDED_CAP + 20
+    inputs = fastapi_repo(1, 1, [])
+    root = commit(1, "old-root", parents=(), days=-1)
+    inputs.commits = [root]
+    inputs.files = [file(1, "old-root", API)]
+    for i in range(n):
+        # The merges are the newest records, the root commit the oldest.
+        merge = commit(1, f"m{i}", parents=(sha("a"), sha("b")), days=500 + i)
+        inputs.commits += [commit(1, f"r{i}", days=100 + i), merge]
+        inputs.files += [
+            file(1, f"r{i}", f"app/api/r{i}.py", "removed"),
+            file(1, f"m{i}", API),
+        ]
+    result = assess(inputs)
+    listed = [e["reason"] for e in result["excluded"]]
+    assert len(listed) == EXCLUDED_CAP
+    assert result["excluded_total"] == 2 * n + 1
+    assert result["excluded_by_reason"] == {
+        "merge_commit": n, "parent_metadata_uncertain": 1, "removed_file": n
+    }
+    few = EXCLUDED_MIN_PER_REASON
+    assert listed[-few:] == ["merge_commit"] * few
+    assert listed.count("merge_commit") == few
+    assert "parent_metadata_uncertain" in listed
+    shuffled = replace(
+        inputs, files=random.Random(2).sample(inputs.files, len(inputs.files))
+    )
+    assert assess(shuffled)["excluded"] == result["excluded"]
+
+
+def test_all_exclusions_are_listed_when_they_fit():
+    inputs = fastapi_repo(1, 1, [])
+    inputs.commits = [
+        commit(1, "m", parents=(sha("a"), sha("b")), days=9),
+        commit(1, "r", days=1),
+    ]
+    inputs.files = [file(1, "m", API), file(1, "r", "app/api/r.py", "removed")]
+    listed = [e["reason"] for e in assess(inputs)["excluded"]]
+    assert listed == ["removed_file", "merge_commit"]

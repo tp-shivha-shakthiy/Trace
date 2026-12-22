@@ -496,7 +496,7 @@ async def test_unsynced_repositories_are_reported_without_counting_as_coverage(
     ]
     assert issues and all("repository-selection cap" in i for i in issues)
     assert all("None" not in c["issue"] for s in body["signals"] for c in s["caveats"])
-    assert body["rules_version"] == "m2.5-backend-4"
+    assert body["rules_version"] == "m2.6-backend-5"
 
 
 async def test_only_unsynced_repositories_is_not_available(app, session_factory):
@@ -505,3 +505,24 @@ async def test_only_unsynced_repositories_is_not_available(app, session_factory)
     body = (await _get(app, token)).json()
     assert body["assessment_status"] == "not_available"
     assert [c["coverage_state"] for c in body["coverage"]] == ["excluded_by_cap"]
+
+
+async def test_the_rules_run_outside_the_event_loop_thread(
+    app, session_factory, monkeypatch
+):
+    """The health check must be answered while an assessment is computed."""
+    import threading
+
+    from app.services import backend_assessment as module
+
+    owner, token = await _developer(session_factory, "threaded", 99)
+    await _seed_backend(session_factory, owner, 99)
+    real, threads = module.assess, []
+
+    def recording(inputs):
+        threads.append(threading.get_ident())
+        return real(inputs)
+
+    monkeypatch.setattr(module, "assess", recording)
+    assert (await _get(app, token)).status_code == 200
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
