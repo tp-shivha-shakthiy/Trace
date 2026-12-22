@@ -15,6 +15,7 @@ import {
   CoveragePanel,
   EvidencePanel,
   ExcludedPanel,
+  UnclassifiedPanel,
   LimitationsPanel,
   OwnershipPanel,
   SignalCard,
@@ -250,6 +251,11 @@ function AssessmentView({
         excluded={assessment.excluded}
         total={assessment.excluded_total}
         byReason={assessment.excluded_by_reason}
+      />
+      <UnclassifiedPanel
+        unclassified={assessment.unclassified}
+        total={assessment.unclassified_total}
+        byReason={assessment.unclassified_by_reason}
       />
       <LimitationsPanel limitations={assessment.limitations} />
     </>

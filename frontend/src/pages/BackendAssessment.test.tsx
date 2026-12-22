@@ -375,6 +375,33 @@ describe("coverage and limitations", () => {
     expect(within(panel).getAllByText("Merge commit")).toHaveLength(2);
   });
 
+  it("lists unclassified files as uncounted, with their reason and link", async () => {
+    renderPage([withAssessment({})]);
+    const panel = await screen.findByRole("region", { name: "Unclassified files" });
+    expect(within(panel).getByText(/They are not evidence and do not affect any signal/)).toBeTruthy();
+    expect(within(panel).getByText("backend/server.js")).toBeTruthy();
+    expect(within(panel).getByText(/8 commits, last/)).toBeTruthy();
+    expect(within(panel).getByText(/May be backend work/)).toBeTruthy();
+    expect(within(panel).getByRole("link", { name: /GitHub/ }).getAttribute("href")).toMatch(
+      /octocat\/shop\/commit/,
+    );
+    expect(within(panel).queryByText(/missed/i)).toBeNull();
+  });
+
+  it("reports unclassified totals beyond the listed files", async () => {
+    renderPage([withAssessment({ unclassified_total: 120 })]);
+    const panel = await screen.findByRole("region", { name: "Unclassified files" });
+    expect(within(panel).getByText(/Listing 1 of 120/)).toBeTruthy();
+  });
+
+  it("omits the unclassified panel when there is nothing to report", async () => {
+    renderPage([
+      withAssessment({ unclassified: [], unclassified_total: 0, unclassified_by_reason: {} }),
+    ]);
+    await screen.findByRole("region", { name: "Limitations" });
+    expect(screen.queryByRole("region", { name: "Unclassified files" })).toBeNull();
+  });
+
   it("shows the API's limitations verbatim", async () => {
     renderPage([withAssessment({})]);
     const panel = await screen.findByRole("region", { name: "Limitations" });
