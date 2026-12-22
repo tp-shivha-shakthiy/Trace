@@ -295,6 +295,24 @@ class AssessmentExcludedResponse(BaseModel):
     committed_at: datetime | None
 
 
+class AssessmentUnclassifiedResponse(BaseModel):
+    """A file that may be backend work but is not counted as evidence."""
+
+    id: str
+    repository: str
+    path: str
+    # application | test
+    file_kind: str
+    # entry_point_not_classified | backend_directory_not_classified |
+    # backend_directory_without_dependency | test_without_backend_scope
+    reason: str
+    detail: str
+    authored_commits: int
+    last_sha: str
+    last_changed_at: datetime
+    url: str | None
+
+
 class AssessmentOwnershipResponse(BaseModel):
     repository: str
     is_fork: bool
@@ -339,5 +357,9 @@ class BackendAssessmentResponse(BaseModel):
     excluded: list[AssessmentExcludedResponse]
     excluded_total: int
     excluded_by_reason: dict[str, int]
+    # Reported only: never part of a signal, metric, strength or ownership.
+    unclassified: list[AssessmentUnclassifiedResponse]
+    unclassified_total: int
+    unclassified_by_reason: dict[str, int]
     ownership: list[AssessmentOwnershipResponse]
     limitations: list[str]

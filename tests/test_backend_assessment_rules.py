@@ -808,10 +808,10 @@ def test_insufficient_summary_does_not_imply_missing_ability():
     assert "not evidence that you lack this ability" in s["summary"]
 
 
-def test_rules_version_was_bumped_for_the_m23_follow_up_rules():
+def test_rules_version_was_bumped_for_unclassified_reporting():
     from app.services.backend_assessment import RULES_VERSION
 
-    assert RULES_VERSION == "m2.3-backend-3"
+    assert RULES_VERSION == "m2.5-backend-4"
 
 
 # M4: repository coverage state from repository_sync_state.
@@ -1032,3 +1032,274 @@ def test_spring_conventions_need_the_class_name_suffix():
         ],
     )
     assert tech(assess(inputs), "spring-web")["level"] == LEVEL_OBSERVED
+
+
+# M2.5: unclassified candidates (reported, never counted).
+
+
+def project(files, manifests, *, commits=None, repo=1) -> Inputs:
+    """files: (commit number, path); manifests: (path, type, eco, names)."""
+    numbers = sorted({n for n, *_ in files})
+    return Inputs(
+        developer_github_id=DEV,
+        repositories=repos(repo),
+        commits=commits or [commit(repo, n) for n in numbers],
+        files=[file(repo, n, path, *rest) for n, path, *rest in files],
+        manifests=[
+            manifest(repo * 10 + i, repo, path, mtype)
+            for i, (path, mtype, _eco, _names) in enumerate(manifests)
+        ],
+        dependencies=[
+            dep(repo * 10 + i, repo, name, eco)
+            for i, (_path, _mtype, eco, names) in enumerate(manifests)
+            for name in names
+        ],
+    )
+
+
+def npm(path: str, *names: str):
+    return (path, "npm", "npm", names)
+
+
+def pip(path: str, *names: str):
+    return (path, "requirements", "pypi", names)
+
+
+def reasons(result: dict) -> dict[str, str]:
+    return {u["path"]: u["reason"] for u in result["unclassified"]}
+
+
+def assert_nothing_counted(result: dict) -> None:
+    assert result["has_implementation_evidence"] is False
+    assert result["ownership"] == []
+    for key in ("api", "persistence", "testing"):
+        s = signal(result, key)
+        assert s["strength"] == "insufficient"
+        assert s["evidence_ids"] == []
+        assert set(s["metrics"].values()) == {0}
+
+
+def test_express_server_entry_point_is_reported_not_counted():
+    result = assess(
+        project(
+            [(1, "backend/server.js"), (2, "backend/server.js")],
+            [
+                npm("package.json", "express", "react"),
+                npm("backend/package.json", "express"),
+            ],
+        )
+    )
+    assert_nothing_counted(result)
+    (item,) = result["unclassified"]
+    assert item["reason"] == "entry_point_not_classified"
+    assert item["file_kind"] == "application"
+    assert item["detail"].startswith("May be backend work")
+    assert item["authored_commits"] == 2
+    assert item["last_sha"] == sha(2) and item["url"].endswith(sha(2))
+    assert result["unclassified_total"] == 1
+    assert result["unclassified_by_reason"] == {"entry_point_not_classified": 1}
+
+
+@pytest.mark.parametrize("path", ["backend/main.py", "main.py", "app/main.py"])
+def test_fastapi_main_is_reported_not_counted(path):
+    result = assess(project([(1, path)], [pip("requirements.txt", "fastapi")]))
+    assert_nothing_counted(result)
+    assert reasons(result) == {path: "entry_point_not_classified"}
+
+
+@pytest.mark.parametrize("names", [(), ("torch",), ("pytest",), ("sqlalchemy",)])
+def test_main_py_without_a_web_framework_is_not_an_entry_point(names):
+    result = assess(project([(1, "main.py")], [pip("requirements.txt", *names)]))
+    assert result["unclassified"] == []
+
+
+@pytest.mark.parametrize(
+    ("deps", "reason"),
+    [
+        (("express",), "backend_directory_not_classified"),
+        (("react", "vitest"), "backend_directory_without_dependency"),
+    ],
+)
+def test_backend_directory_reason_depends_on_the_dependency(deps, reason):
+    path = "backend/adaptive/engine.js"
+    result = assess(project([(1, path)], [npm("package.json", *deps)]))
+    assert_nothing_counted(result)
+    assert reasons(result) == {path: reason}
+
+
+def test_another_languages_dependency_does_not_support_backend_javascript():
+    result = assess(
+        project(
+            [(1, "backend/adaptive/engine.js")],
+            [npm("package.json", "react"), pip("backend/requirements.txt", "fastapi")],
+        )
+    )
+    (item,) = result["unclassified"]
+    assert item["reason"] == "backend_directory_without_dependency"
+    assert item["detail"].startswith("Uncertain")
+    assert "frontend imports" in item["detail"]
+
+
+def test_node_route_file_dropped_for_its_dependency_is_reported():
+    path = "backend/routes/users.js"
+    result = assess(project([(1, path)], [npm("package.json", "react")]))
+    assert_nothing_counted(result)
+    assert reasons(result) == {path: "backend_directory_without_dependency"}
+
+
+@pytest.mark.parametrize(
+    ("path", "listed"),
+    [
+        ("index.js", True),
+        ("server/index.js", True),
+        ("src/index.js", False),
+        ("src/app.ts", False),
+        ("src/server.ts", True),
+    ],
+)
+def test_ambiguous_node_entry_names_need_a_server_location(path, listed):
+    result = assess(project([(1, path)], [npm("package.json", "express", "react")]))
+    assert (path in reasons(result)) is listed
+
+
+def test_backend_directory_tests():
+    path = "backend/engine/__tests__/engine.test.js"
+    without = assess(project([(1, path)], [npm("package.json", "vitest")]))
+    assert_nothing_counted(without)
+    assert reasons(without) == {path: "test_without_backend_scope"}
+    assert without["unclassified"][0]["file_kind"] == "test"
+    # With a backend dependency it is evidence, so it is not a candidate too.
+    counted = assess(project([(1, path)], [npm("package.json", "vitest", "express")]))
+    assert signal(counted, "testing")["strength"] == "limited"
+    assert counted["unclassified"] == []
+    # Tests elsewhere say nothing about a backend.
+    torch = [pip("requirements.txt", "torch")]
+    elsewhere = assess(project([(1, "tests/test_model.py")], torch))
+    assert elsewhere["unclassified"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "backend/node_modules/x/index.js",
+        "backend/dist/server.js",
+        "backend/app.min.js",
+        "backend/package-lock.json",
+        "backend/README.md",
+        "backend/Dockerfile",
+        "backend/logo.png",
+        "backend/vitest.config.js",
+        "backend/types.d.ts",
+        "backend/public/server.js",
+        "frontend/src/server.js",
+        "src/services/users.js",
+    ],
+)
+def test_generated_configuration_and_irrelevant_files_are_not_candidates(path):
+    result = assess(project([(1, path)], [npm("package.json", "express")]))
+    assert result["unclassified"] == []
+
+
+@pytest.mark.parametrize("path", ["backend/__init__.py", "backend/setup.py"])
+def test_python_packaging_files_are_not_candidates(path):
+    result = assess(project([(1, path)], [pip("requirements.txt", "fastapi")]))
+    assert result["unclassified"] == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        commit(1, 1, author=2),
+        commit(1, 1, author=None),
+        commit(1, 1, parents=(sha("a"), sha("b"))),
+        commit(1, 1, parents=()),
+    ],
+    ids=["collaborator", "unlinked", "merge", "uncertain"],
+)
+def test_only_the_developers_own_commits_make_candidates(bad):
+    manifests = [pip("requirements.txt", "fastapi")]
+    alone = project([(1, "backend/main.py")], manifests, commits=[bad])
+    assert assess(alone)["unclassified"] == []
+    # Nor do they add to the count of a file the developer also changed.
+    both = project(
+        [(1, "backend/main.py"), (2, "backend/main.py")],
+        manifests,
+        commits=[bad, commit(1, 2)],
+    )
+    (item,) = assess(both)["unclassified"]
+    assert item["authored_commits"] == 1 and item["last_sha"] == sha(2)
+
+
+@pytest.mark.parametrize("status", ["removed", "renamed"])
+def test_removed_and_rename_only_changes_are_not_candidates(status):
+    inputs = project([(1, "backend/main.py")], [pip("requirements.txt", "fastapi")])
+    inputs.files = [
+        file(1, 1, "backend/main.py", status, additions=0, deletions=0)
+    ]
+    assert assess(inputs)["unclassified"] == []
+
+
+def test_a_path_is_never_both_a_candidate_and_reported_elsewhere():
+    inputs = project(
+        [
+            (1, "backend/api/users.py"),
+            (2, "backend/models.py"),
+            (3, "backend/services/mail.py"),
+        ],
+        [pip("requirements.txt", "fastapi")],
+    )
+    result = assess(inputs)
+    assert signal(result, "api")["strength"] == "limited"
+    assert [x["path"] for x in result["excluded"]] == ["backend/models.py"]
+    assert reasons(result) == {
+        "backend/services/mail.py": "backend_directory_not_classified"
+    }
+
+
+def test_technology_usage_evidence_is_not_a_candidate():
+    path = "server/app.module.ts"
+    result = assess(project([(1, path)], [npm("package.json", "@nestjs/core")]))
+    assert tech(result, "nestjs")["level"] == LEVEL_CORROBORATED
+    assert result["unclassified"] == []
+
+
+def test_commits_shared_with_a_fork_are_reported_once():
+    manifests = [pip("requirements.txt", "fastapi")]
+    original = project([(1, "backend/main.py")], manifests, repo=1)
+    fork = project([(1, "backend/main.py")], manifests, repo=2)
+    fork.repositories = [replace(fork.repositories[0], is_fork=True)]
+    (item,) = assess(merge_inputs(fork, original))["unclassified"]
+    assert item["repository"] == "me/r1"
+
+
+def test_candidates_never_change_the_rest_of_the_assessment():
+    base = fastapi_repo(
+        1, 1, ["app/api/a.py", "app/api/b.py", "requirements.txt", "tests/test_a.py"]
+    )
+    extra = fastapi_repo(1, 1, [f.path for f in base.files])
+    # Entry points and a service on the commits that are already counted.
+    extra.files += [
+        file(1, n, path)
+        for n in (1, 2)
+        for path in ("app/main.py", "backend/main.py", "backend/services/a.py")
+    ]
+    before, after = assess(base), assess(extra)
+    assert before["unclassified_total"] == 0 and after["unclassified_total"] == 3
+    keys = {k for k in before if not k.startswith("unclassified")}
+    assert {k: before[k] for k in keys} == {k: after[k] for k in keys}
+    assert signal(after, "api")["strength"] == "limited"
+
+
+def test_candidates_are_capped_ordered_and_deterministic():
+    from app.services.backend_assessment import UNCLASSIFIED_CAP
+
+    paths = [f"backend/services/s{i}.py" for i in range(UNCLASSIFIED_CAP + 5)]
+    inputs = fastapi_repo(1, 1, ["backend/main.py", *paths])
+    result = assess(inputs)
+    assert len(result["unclassified"]) == UNCLASSIFIED_CAP
+    assert result["unclassified_total"] == UNCLASSIFIED_CAP + 6
+    # The oldest change, but the best-supported reason comes first.
+    assert result["unclassified"][0]["path"] == "backend/main.py"
+    files = random.Random(1).sample(inputs.files, len(inputs.files))
+    shuffled = replace(inputs, files=files)
+    assert assess(shuffled)["unclassified"] == result["unclassified"]
