@@ -312,6 +312,31 @@ async def test_insufficient_evidence(app, session_factory):
         assert _signal(body, key)["strength"] == "insufficient"
 
 
+async def test_unclassified_files_are_returned_without_counting(app, session_factory):
+    owner, token = await _developer(session_factory, "una", 77)
+    seeded = await _seed_backend(
+        session_factory, owner, 77, paths=("backend/main.py", "backend/services/a.py")
+    )
+    other, other_token = await _developer(session_factory, "ugo", 78)
+    await _seed_backend(session_factory, other, 78, paths=("app/api/x.py",))
+    body = (await _get(app, token)).json()
+    BackendAssessmentResponse.model_validate(body)
+    assert body["assessment_status"] == "insufficient_evidence"
+    assert body["ownership"] == []
+    assert [(u["path"], u["reason"]) for u in body["unclassified"]] == [
+        ("backend/main.py", "entry_point_not_classified"),
+        ("backend/services/a.py", "backend_directory_not_classified"),
+    ]
+    first = body["unclassified"][0]
+    assert first["repository"] == seeded["full_name"]
+    assert first["last_sha"] == seeded["shas"][0]
+    assert first["url"].endswith(seeded["shas"][0])
+    assert body["unclassified_total"] == 2
+    # Another owner never sees them.
+    other_body = (await _get(app, other_token)).json()
+    assert other_body["unclassified"] == [] and other_body["unclassified_total"] == 0
+
+
 async def test_owners_never_see_each_others_records(app, session_factory):
     alice, alice_token = await _developer(session_factory, "alice", 11)
     bob, bob_token = await _developer(session_factory, "bob", 22)
@@ -471,7 +496,7 @@ async def test_unsynced_repositories_are_reported_without_counting_as_coverage(
     ]
     assert issues and all("repository-selection cap" in i for i in issues)
     assert all("None" not in c["issue"] for s in body["signals"] for c in s["caveats"])
-    assert body["rules_version"] == "m2.3-backend-3"
+    assert body["rules_version"] == "m2.5-backend-4"
 
 
 async def test_only_unsynced_repositories_is_not_available(app, session_factory):

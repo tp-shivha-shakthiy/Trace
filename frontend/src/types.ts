@@ -259,6 +259,20 @@ export interface AssessmentExcluded {
   committed_at: string | null;
 }
 
+/** A file that may be backend work but is not counted as evidence. */
+export interface AssessmentUnclassified {
+  id: string;
+  repository: string;
+  path: string;
+  file_kind: "application" | "test";
+  reason: string;
+  detail: string;
+  authored_commits: number;
+  last_sha: string;
+  last_changed_at: string;
+  url: string | null;
+}
+
 export interface AssessmentOwnership {
   repository: string;
   is_fork: boolean;
@@ -331,6 +345,10 @@ export interface BackendAssessment {
   excluded: AssessmentExcluded[];
   excluded_total: number;
   excluded_by_reason: Record<string, number>;
+  /** Reported only, never counted. At most 100; see `unclassified_total`. */
+  unclassified: AssessmentUnclassified[];
+  unclassified_total: number;
+  unclassified_by_reason: Record<string, number>;
   ownership: AssessmentOwnership[];
   limitations: string[];
 }

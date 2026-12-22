@@ -66,11 +66,12 @@ from app.models import (
 )
 from app.services.deep.coverage import repository_commit_coverage
 
-RULES_VERSION = "m2.3-backend-3"
+RULES_VERSION = "m2.5-backend-4"
 
 # Per-signal evidence list cap (totals are always reported in full).
 EVIDENCE_CAP = 50
 EXCLUDED_CAP = 100
+UNCLASSIFIED_CAP = 100
 
 STRENGTH_STRONG = "strong"
 STRENGTH_MODERATE = "moderate"
@@ -470,6 +471,83 @@ def classify_path(path: str) -> PathClass:
         categories.add(CATEGORY_PERSISTENCE)
         rules.append("persistence:generic_models")
     return _path_class(family, categories, rules)
+
+
+# Unclassified candidates: files that may be backend work but that no rule can
+# credit. They are reported only, and never reach a signal, a metric, a
+# strength, a technology or ownership.
+SERVER_DIRS = frozenset({"backend", "server"})
+# File names that usually start a server, by language family.
+ENTRY_POINT_RES = {
+    "python": re.compile(r"^(main|app|server|wsgi|asgi|manage)\.py$"),
+    "node": re.compile(r"^server\.(js|mjs|cjs|ts)$"),
+}
+# Names browser code uses as much as servers do: an entry point only in a
+# server directory or right beside the manifest.
+AMBIGUOUS_NODE_ENTRY_RE = re.compile(r"^(app|main|index)\.(js|mjs|cjs|ts)$")
+# Tooling configuration, type declarations and packaging, not application code.
+NOT_APPLICATION_RE = re.compile(
+    r"\.config\.(js|mjs|cjs|ts)$|\.d\.ts$|^__init__\.py$|^setup\.py$"
+)
+UNCLASSIFIED_ENTRY_POINT = "entry_point_not_classified"
+UNCLASSIFIED_DIRECTORY = "backend_directory_not_classified"
+UNCLASSIFIED_NO_DEPENDENCY = "backend_directory_without_dependency"
+UNCLASSIFIED_TEST = "test_without_backend_scope"
+# Listing order: the best-supported candidates first.
+UNCLASSIFIED_DETAILS = {
+    UNCLASSIFIED_ENTRY_POINT: (
+        "May be backend work: a server entry-point file name, and the nearest "
+        "manifest declares a web framework. No rule says what the file does, "
+        "so it is not counted."
+    ),
+    UNCLASSIFIED_DIRECTORY: (
+        "May be backend work: in a backend or server directory whose nearest "
+        "manifest declares a backend dependency, but no rule recognises the "
+        "path, so it is not counted."
+    ),
+    UNCLASSIFIED_NO_DEPENDENCY: (
+        "Uncertain: in a backend or server directory, but no manifest in its "
+        "scope declares a backend dependency for its language. It may be code "
+        "that a frontend imports, so it is not counted."
+    ),
+    UNCLASSIFIED_TEST: (
+        "Uncertain: a test in a backend or server directory, but its scope has "
+        "no recognised backend dependency, so it is not counted as backend "
+        "testing."
+    ),
+}
+
+
+def unclassified_reason(
+    path: str, pclass: PathClass, scope: Scope | None, kinds: set[str]
+) -> str | None:
+    """Why an uncredited path is worth reporting, or None to leave it out.
+
+    A backend dependency alone is not enough (every file of the project would
+    be listed); neither is a directory name taken as proof of backend work.
+    """
+    if pclass.excluded_reason or pclass.family in (None, NEUTRAL):
+        return None
+    directories, name = _split(path)
+    lower = name.lower()
+    if NOT_APPLICATION_RE.search(lower):
+        return None
+    in_server_dir = bool({d.lower() for d in directories} & SERVER_DIRS)
+    if CATEGORY_TESTING in pclass.categories:
+        return UNCLASSIFIED_TEST if in_server_dir else None
+    entry_re = ENTRY_POINT_RES.get(pclass.family)
+    entry = entry_re is not None and bool(entry_re.search(lower))
+    if pclass.family == "node" and AMBIGUOUS_NODE_ENTRY_RE.search(lower):
+        entry = in_server_dir or (
+            scope is not None and tuple(directories) == scope.directory
+        )
+    if entry and kinds & CATEGORY_SUPPORT_KINDS[CATEGORY_API]:
+        return UNCLASSIFIED_ENTRY_POINT
+    if not in_server_dir:
+        return None
+    return (
+        UNCLASSIFIED_DIRECTORY if kinds & BACKEND_KINDS else UNCLASSIFIED_NO_DEPENDENCY
+    )
 
 
 # Rules matched by generic conventions. A category supported only by these
@@ -1219,6 +1297,8 @@ def assess(inputs: Inputs) -> dict[str, Any]:
     # (the same extensions are used for browser code).
     backend_scopes_with_code: set[tuple[int, tuple[str, ...]]] = set()
     entries: list[tuple[str, FileRec, CommitRec, Scope | None, bool]] = []
+    # Paths already reported as evidence or as a gated exclusion.
+    accounted: set[tuple[int, str]] = set()
     for f, c, pclass, scope in qualifying:
         kinds = scope_kinds(scope)
         for category in sorted(pclass.categories):
@@ -1242,8 +1322,10 @@ def assess(inputs: Inputs) -> dict[str, Any]:
                     url=commit_url(f.repository_id, f.sha),
                     committed_at=c.committed_at,
                 )
+                accounted.add((f.repository_id, f.path))
                 continue
             entries.append((category, f, c, scope, supported))
+            accounted.add((f.repository_id, f.path))
             # Only dependency-supported code makes a scope a backend scope
             # for tests; an unsupported convention match (an API client's
             # api.py, a db.py helper) is not enough to call its tests backend.
@@ -1260,6 +1342,7 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         if not backend_scope:
             continue  # a test outside any backend scope is not backend testing
         entries.append((CATEGORY_TESTING, f, c, scope, KIND_TEST in kinds))
+        accounted.add((f.repository_id, f.path))
 
     # ---- implementation signals
     pulls_by_head: dict[tuple[int, str], list[PullRec]] = defaultdict(list)
@@ -1442,9 +1525,70 @@ def assess(inputs: Inputs) -> dict[str, Any]:
                             evidence[fid]["explanations"].append(
                                 tech.usage_explanation or ""
                             )
+                    accounted.add((f.repository_id, f.path))
                     key = (f.repository_id, mid, tech.key)
                     if fid not in corroborating[key]:
                         corroborating[key].append(fid)
+
+    # ---- unclassified candidates (reported only; one per repository path)
+    candidates: dict[tuple[int, str], dict[str, Any]] = {}
+    for f in inputs.files:
+        path_key = (f.repository_id, f.path)
+        c = commits.get((f.repository_id, f.sha))
+        if (
+            c is None
+            or path_key in accounted
+            or (f.repository_id, f.sha) in commit_excl
+            or file_exclusion(f) is not None
+            # A commit shared with a fork is reported once, where it counts.
+            or canonical_repo.get(f.sha) != f.repository_id
+        ):
+            continue
+        candidate = candidates.get(path_key)
+        if candidate is None:
+            pclass = classify_path(f.path)
+            scope = resolver.resolve(f.repository_id, f.path, pclass.family or "")
+            reason = unclassified_reason(f.path, pclass, scope, scope_kinds(scope))
+            if reason is None:
+                continue
+            candidate = candidates[path_key] = {
+                "reason": reason,
+                "file_kind": (
+                    "test" if CATEGORY_TESTING in pclass.categories else "application"
+                ),
+                "commits": {},
+            }
+        candidate["commits"][f.sha] = c.committed_at
+    unclassified: list[dict[str, Any]] = []
+    for (rid, path), candidate in candidates.items():
+        last_sha, last_at = max(
+            candidate["commits"].items(), key=lambda item: (item[1], item[0])
+        )
+        unclassified.append(
+            {
+                "id": f"unclassified:{rid}:{_md5(path)}",
+                "repository": repo_name(rid),
+                "path": path,
+                "file_kind": candidate["file_kind"],
+                "reason": candidate["reason"],
+                "detail": UNCLASSIFIED_DETAILS[candidate["reason"]],
+                "authored_commits": len(candidate["commits"]),
+                "last_sha": last_sha,
+                "last_changed_at": last_at,
+                "url": commit_url(rid, last_sha),
+            }
+        )
+    reason_order = list(UNCLASSIFIED_DETAILS)
+    unclassified.sort(
+        key=lambda u: (
+            reason_order.index(u["reason"]),
+            _sort_key_time(u["last_changed_at"]),
+            u["id"],
+        )
+    )
+    unclassified_counts: dict[str, int] = defaultdict(int)
+    for u in unclassified:
+        unclassified_counts[u["reason"]] += 1
 
     tech_occurrences: dict[str, list[dict[str, Any]]] = defaultdict(list)
     tech_by_key = {t.key: t for t in TECHNOLOGIES}
@@ -1860,6 +2004,9 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         "excluded": excluded_list[:EXCLUDED_CAP],
         "excluded_total": len(excluded_list),
         "excluded_by_reason": dict(sorted(excluded_counts.items())),
+        "unclassified": unclassified[:UNCLASSIFIED_CAP],
+        "unclassified_total": len(unclassified),
+        "unclassified_by_reason": dict(sorted(unclassified_counts.items())),
         "ownership": ownership_rows,
     }
 
@@ -2484,6 +2631,9 @@ LIMITATIONS = [
     "models.py, .graphql, .sql and .proto files) count only when the file's "
     "nearest manifest declares a matching dependency, so projects whose "
     "manifests list no dependencies (Gradle, Gemfile) lose that evidence.",
+    "Unclassified files are listed only for server entry points beside a web "
+    "framework and for backend/ or server/ directories. Other files no rule "
+    "recognises (e.g. app/services/) are not listed, even in a backend project.",
     "Pull-request files are not ingested; squash-merged pull requests do not "
     "link to your commits.",
     "Gemfile, Gradle and other presence-only manifests list no dependencies, "

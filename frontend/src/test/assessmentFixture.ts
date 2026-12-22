@@ -255,6 +255,22 @@ export function assessedFixture(): BackendAssessment {
     ],
     excluded_total: 140,
     excluded_by_reason: { merge_commit: 100, lock_file: 40 },
+    unclassified: [
+      {
+        id: "unclassified:1:a",
+        repository: "octocat/shop",
+        path: "backend/server.js",
+        file_kind: "application",
+        reason: "entry_point_not_classified",
+        detail: "May be backend work: a server entry-point file name.",
+        authored_commits: 8,
+        last_sha: SHA,
+        last_changed_at: "2026-10-01T00:00:00Z",
+        url: `https://github.com/octocat/shop/commit/${SHA}`,
+      },
+    ],
+    unclassified_total: 1,
+    unclassified_by_reason: { entry_point_not_classified: 1 },
     ownership: [
       {
         repository: "octocat/api",
@@ -301,6 +317,9 @@ export function notAvailableFixture(): BackendAssessment {
     excluded: [],
     excluded_total: 0,
     excluded_by_reason: {},
+    unclassified: [],
+    unclassified_total: 0,
+    unclassified_by_reason: {},
     ownership: [],
   };
 }

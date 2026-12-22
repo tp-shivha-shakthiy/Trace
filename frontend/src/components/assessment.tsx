@@ -20,6 +20,7 @@ import type {
   CoverageState,
   AssessmentSync,
   AssessmentTechnology,
+  AssessmentUnclassified,
   BackendAssessment,
   EvidenceRelation,
   EvidenceType,
@@ -727,6 +728,59 @@ export function ExcludedPanel({
                   {x.url && <ExternalLink href={x.url}>GitHub</ExternalLink>}
                 </div>
                 {x.detail && <p className="muted">{x.detail}</p>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      </div>
+    </Panel>
+  );
+}
+
+export function UnclassifiedPanel({
+  unclassified,
+  total,
+  byReason,
+}: {
+  unclassified: AssessmentUnclassified[];
+  total: number;
+  byReason: Record<string, number>;
+}) {
+  if (total === 0) return null;
+  return (
+    <Panel
+      title="Unclassified files"
+      description="Files you changed that may be backend work, but that no rule can confirm. They are not evidence and do not affect any signal or strength. Some may be frontend code kept in a backend folder. Other files no rule recognises are not listed here."
+      footer={
+        total > unclassified.length
+          ? `Listing ${formatNumber(unclassified.length)} of ${formatNumber(total)} (the API lists at most 100). Source: unclassified[], unclassified_by_reason`
+          : "Source: unclassified[], unclassified_by_reason"
+      }
+    >
+      <div className="stack">
+        <div className="chip-list" aria-label="Unclassified by reason">
+          {Object.entries(byReason).map(([reason, n]) => (
+            <span key={reason} className="chip">
+              {humanize(reason)} <span className="chip-count">{formatNumber(n)}</span>
+            </span>
+          ))}
+        </div>
+        <details>
+          <summary>Show unclassified files</summary>
+          <ul className="evidence-list">
+            {unclassified.map((u) => (
+              <li key={u.id} className="evidence-item">
+                <div className="row row-wrap" style={{ gap: 6 }}>
+                  <Badge>{humanize(u.reason)}</Badge>
+                  {u.file_kind === "test" && <Badge>Test</Badge>}
+                  <span className="mono subtle">{u.repository}</span>
+                  <span className="mono">{u.path}</span>
+                  <span className="subtle">
+                    · {plural(u.authored_commits, "commit")}, last {formatDate(u.last_changed_at)}
+                  </span>
+                  {u.url && <ExternalLink href={u.url}>GitHub</ExternalLink>}
+                </div>
+                <p className="muted">{u.detail}</p>
               </li>
             ))}
           </ul>
