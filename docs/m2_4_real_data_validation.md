@@ -192,6 +192,10 @@ How sure each statement is:
   or in the deployed rules.
 - **Hypothesis**: a likely explanation that was not verified.
 
+> **Corrected on 2026-12-22.** The statements below that NeuroBridge_'s
+> `backend/adaptive/` JavaScript is missed backend work are wrong. The original
+> text is kept as written; see "Amendment 1" at the end of this document.
+
 ### Verdict
 
 What the assessment credits was accurate in every check made. What it leaves
@@ -384,3 +388,40 @@ The findings not confirmed or refuted stay deferred.
   checked that way.
 - Missed backend work was looked for only in the candidate repositories.
   Others may contain more.
+
+## Amendment 1 (2026-12-22): NeuroBridge_ was not missed backend work
+
+This corrects the calibration report above, which is otherwise left as it was
+written. The error was in the report, not in TRACE.
+
+**What the report says.** It lists 47 of the owner's JavaScript files under
+`backend/adaptive/` in NeuroBridge_ (22 non-test files and 25 tests) as missed
+backend work.
+
+**What the repository shows** (confirmed in its Git history at `95771d3`):
+
+- The files are frontend code. `vite.config.js` and `vitest.config.js` map the
+  alias `@backend` to `./backend`, and files under `src/` import them,
+  including the React component `src/components/OnboardingFlow.jsx`.
+- There is no Node backend. The only `package.json` declares no server
+  framework, its scripts run only Vite, Vitest and ESLint, and no JavaScript
+  file under `backend/` imports one or starts a server.
+- `backend/` also holds a Python backend (`routers/`, `models/`, `services/`).
+  The report already says that router and model work by other contributors was
+  correctly not credited. That still stands.
+
+**Conclusion.** TRACE was right to give no backend credit for these files. The
+report judged them by their folder name, which is the mistake the assessment
+rules avoid.
+
+**How to read the report now:**
+
+| Section | Original statement | Corrected reading |
+|---|---|---|
+| Verdict | Missed real backend work in three repositories | Two: VantaAI (`backend/server.js`) and Sieve-of-Erathosthenes (`backend/main.py`) |
+| Candidate repositories | NeuroBridge_: "Missed", 47 files; whether its 25 tests count as backend tests is a judgement | No backend credit, as expected. The tests cover frontend code |
+| Finding 1 (missed evidence is not reported) | None of the missed files is reported | Stands for VantaAI and Sieve-of-Erathosthenes. The NeuroBridge_ files were also dropped without a record, but were not missed evidence |
+| Finding 2 (backend layouts are not recognised) | Includes the 22 non-test files and the 25 tests | Stands for `backend/server.js` and `backend/main.py` only. Dropping the NeuroBridge_ files was correct |
+
+The Supabase migration noted in finding 2 is a separate file and is not
+affected. No rating, count or other finding in the report changes.
