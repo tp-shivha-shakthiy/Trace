@@ -29,12 +29,13 @@ loads the records and the stream-specific coverage.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -66,11 +67,13 @@ from app.models import (
 )
 from app.services.deep.coverage import repository_commit_coverage
 
-RULES_VERSION = "m2.5-backend-4"
+RULES_VERSION = "m2.6-backend-5"
 
 # Per-signal evidence list cap (totals are always reported in full).
 EVIDENCE_CAP = 50
 EXCLUDED_CAP = 100
+# Records of each exclusion reason that are listed whatever their age.
+EXCLUDED_MIN_PER_REASON = 5
 UNCLASSIFIED_CAP = 100
 
 STRENGTH_STRONG = "strong"
@@ -936,16 +939,44 @@ TECHNOLOGIES: tuple[Technology, ...] = (
 )
 
 
+class TechnologyIndex:
+    """Constant-time lookup over a fixed catalogue.
+
+    Built once from the catalogue and never written again: it holds no
+    dependency names from users' records and no results, so there is nothing to
+    invalidate. A changed catalogue is new code, which is a new process.
+    """
+
+    def __init__(self, technologies: Iterable[Technology]) -> None:
+        # (ecosystem, name or prefix) -> (catalogue position, technology). The
+        # first technology in the catalogue wins, as in a scan of it.
+        self._names: dict[tuple[str, str], tuple[int, Technology]] = {}
+        self._prefixes: dict[tuple[str, str], tuple[int, Technology]] = {}
+        for position, tech in enumerate(technologies):
+            for ecosystem in tech.ecosystems:
+                for name in tech.names:
+                    self._names.setdefault((ecosystem, name), (position, tech))
+                for prefix in tech.prefixes:
+                    self._prefixes.setdefault((ecosystem, prefix), (position, tech))
+
+    def match(self, ecosystem: str, name: str) -> Technology | None:
+        lowered = name.lower()
+        best = self._names.get((ecosystem, lowered))
+        # A prefix matches the whole name or a leading part that ends at "/".
+        end = len(lowered)
+        while end != -1:
+            found = self._prefixes.get((ecosystem, lowered[:end]))
+            if found is not None and (best is None or found[0] < best[0]):
+                best = found
+            end = lowered.rfind("/", 0, end)
+        return best[1] if best is not None else None
+
+
+_TECHNOLOGY_INDEX = TechnologyIndex(TECHNOLOGIES)
+
+
 def match_technology(ecosystem: str, name: str) -> Technology | None:
-    lowered = name.lower()
-    for tech in TECHNOLOGIES:
-        if ecosystem not in tech.ecosystems:
-            continue
-        if lowered in tech.names:
-            return tech
-        if any(lowered == p or lowered.startswith(p + "/") for p in tech.prefixes):
-            return tech
-    return None
+    return _TECHNOLOGY_INDEX.match(ecosystem, name)
 
 
 # -------------------------------------------------------- commit exclusion
@@ -1001,6 +1032,132 @@ def file_exclusion(f: FileRec) -> str | None:
     if f.status in ("added", "modified", "changed"):
         return None
     return "unsupported_change_status"
+
+
+# ------------------------------------------------------ pull-request commits
+
+# GitHub records a merge commit within a second of ``merged_at``. The same
+# head can be merged again later, elsewhere: that merge is not the pull
+# request's and has another base.
+MERGE_TIME_TOLERANCE = timedelta(seconds=60)
+
+
+class CommitGraph:
+    """Ancestry of one repository's stored commits, from their parent SHAs.
+
+    Only the developer's own commits are stored, so history has holes where
+    other people's commits are. Ancestor sets are bit masks, built in one
+    pass, so asking about many pull requests stays cheap.
+
+    Known limits: commit dates are trusted, so a commit dated later than work
+    built on it can pass for new behind a hole; and a second merge of the same
+    head within the tolerance goes unnoticed when neither the pull request's
+    own merge nor the other pull request is stored.
+    """
+
+    def __init__(self, commits: Iterable[CommitRec]) -> None:
+        self._commits = {c.sha: c for c in commits}
+        self._bit = {sha: 1 << i for i, sha in enumerate(sorted(self._commits))}
+        self._ancestors: dict[str, int] = {}
+        # Date of the newest ancestor with a parent that is not stored: what
+        # lies beyond that parent is unknown, but it is not newer than this.
+        self._hole: dict[str, datetime | None] = {}
+        for sha in sorted(self._commits):
+            self._visit(sha)
+        self._merges: dict[str, list[CommitRec]] = defaultdict(list)
+        for c in self._commits.values():
+            for parent in (c.parent_shas or ())[1:]:
+                self._merges[parent].append(c)
+
+    def _visit(self, start: str) -> None:
+        stack = [start]
+        entered: set[str] = set()
+        while stack:
+            sha = stack[-1]
+            if sha in self._ancestors:
+                stack.pop()
+                continue
+            c = self._commits[sha]
+            parents = c.parent_shas or ()
+            if sha not in entered:
+                entered.add(sha)
+                waiting = [
+                    p
+                    for p in parents
+                    if p in self._commits
+                    and p not in self._ancestors
+                    and p not in entered
+                ]
+                if waiting:
+                    stack.extend(waiting)
+                    continue
+            mask = self._bit[sha]
+            # No recorded parents: a root commit or incomplete metadata.
+            hole = None if parents else c.committed_at
+            for p in parents:
+                if p in self._ancestors:
+                    mask |= self._ancestors[p]
+                    older = self._hole[p]
+                else:
+                    older = c.committed_at
+                if older is not None and (hole is None or older > hole):
+                    hole = older
+            self._ancestors[sha] = mask
+            self._hole[sha] = hole
+            stack.pop()
+
+    def pull_commits(self, pulls: Iterable[PullRec]) -> dict[int, set[str]]:
+        """Stored commits each merged pull request brought in, by its number.
+
+        ``pulls`` must be all of the repository's stored pull requests, other
+        people's too: a merge counts as a pull request's own only when it is
+        the one merge that fits it and it fits no other pull request. The
+        nearest in time is not enough: one head can be merged into two
+        branches seconds apart, and a merge someone else made is not stored.
+        Pull requests without such a merge are left out.
+        """
+        fitting = {p.number: self._fitting_merges(p) for p in pulls}
+        claims: dict[str, int] = defaultdict(int)
+        for merges in fitting.values():
+            for merge_sha in {sha for sha, _head in merges}:
+                claims[merge_sha] += 1
+        return {
+            number: self._brought_in(*merges[0])
+            for number, merges in fitting.items()
+            if len(merges) == 1 and claims[merges[0][0]] == 1
+        }
+
+    def _fitting_merges(self, pull: PullRec) -> list[tuple[str, str]]:
+        """(merge, head) of every stored merge that could be the pull request's.
+
+        Squash and rebase merges have none, and neither does rewritten history.
+        """
+        if pull.merged_at is None:
+            return []
+        return [
+            (m.sha, head)
+            for head in dict.fromkeys(pull.head_shas)
+            for m in self._merges.get(head, ())
+            if abs(m.committed_at - pull.merged_at) <= MERGE_TIME_TOLERANCE
+        ]
+
+    def _brought_in(self, merge_sha: str, head: str) -> set[str]:
+        """The head's stored ancestors that were not in the merge's base.
+
+        A commit old enough to lie behind a hole in the base's history is left
+        out: it may have been in the base already.
+        """
+        base = (self._commits[merge_sha].parent_shas or ("",))[0]
+        if head not in self._commits or base not in self._commits:
+            return set()
+        brought_in = self._ancestors[head] & ~self._ancestors[base]
+        hole = self._hole[base]
+        return {
+            sha
+            for sha, bit in self._bit.items()
+            if brought_in & bit
+            and (hole is None or self._commits[sha].committed_at > hole)
+        }
 
 
 # ------------------------------------------------------------ manifest scope
@@ -1345,11 +1502,24 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         accounted.add((f.repository_id, f.path))
 
     # ---- implementation signals
-    pulls_by_head: dict[tuple[int, str], list[PullRec]] = defaultdict(list)
+    # Your pull requests by the commits they contain: a head they were seen
+    # at, or a commit their merge brought in. Other people's never link, but
+    # they count when deciding whose merge it is.
+    commits_by_repo: dict[int, list[CommitRec]] = defaultdict(list)
+    for c in inputs.commits:
+        commits_by_repo[c.repository_id].append(c)
+    pulls_by_repo: dict[int, list[PullRec]] = defaultdict(list)
     for p in inputs.pulls:
-        if p.developer_authored:
-            for sha in p.head_shas:
-                pulls_by_head[(p.repository_id, sha)].append(p)
+        pulls_by_repo[p.repository_id].append(p)
+    pulls_by_commit: dict[tuple[int, str], list[PullRec]] = defaultdict(list)
+    for rid, repo_pulls in pulls_by_repo.items():
+        if not any(p.developer_authored for p in repo_pulls):
+            continue
+        brought_in = CommitGraph(commits_by_repo[rid]).pull_commits(repo_pulls)
+        for p in repo_pulls:
+            if p.developer_authored:
+                for sha in {*p.head_shas, *brought_in.get(p.number, ())}:
+                    pulls_by_commit[(rid, sha)].append(p)
 
     # A commit present in several repositories (a fork, a mirror) is counted
     # in displayed metrics and ownership once, in its canonical repository: a
@@ -1426,11 +1596,11 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         distinct_commits = len({f.sha for f, _ in counted})
         counted_repos = len({f.repository_id for f, _ in counted})
         supported_paths = len({(f.repository_id, f.path) for f, s_ in counted if s_})
-        # Corroboration: merged authored PRs whose head SHA is a qualifying
-        # commit. Shown; never raises the strength.
+        # Corroboration: merged authored PRs that contain a qualifying commit.
+        # Shown; never raises the strength.
         corroboration: set[str] = set()
         for _, f, *_ in items:
-            for p in pulls_by_head.get((f.repository_id, f.sha), ()):
+            for p in pulls_by_commit.get((f.repository_id, f.sha), ()):
                 linked_pulls[(p.repository_id, p.number)].add(category)
                 if p.merged_at is not None:
                     corroboration.add(pull_evidence_id(p.repository_id, p.number))
@@ -1780,7 +1950,7 @@ def assess(inputs: Inputs) -> dict[str, Any]:
             if p.merged_at is not None:
                 merged_linked += 1
             explanation = (
-                "You authored this pull request; its head commit is one of "
+                "You authored this pull request; it contains at least one of "
                 f"your qualifying {', '.join(cats)} commits."
             )
             rules = [f"pull_request:linked_{c}" for c in cats]
@@ -1788,9 +1958,10 @@ def assess(inputs: Inputs) -> dict[str, Any]:
             authored_unlinked += 1
             explanation = (
                 "You authored this pull request. Backend relevance unknown: "
-                "its head commit is not one of your qualifying commits (e.g. "
-                "a squash merge, or a head on another branch), and pull-request "
-                "files are not ingested."
+                "none of the commits TRACE can trace to it is one of your "
+                "qualifying commits. Commits cannot be traced after a squash or "
+                "rebase merge or a history rewrite, and pull-request files are "
+                "not ingested."
             )
             rules = ["pull_request:relevance_unknown"]
         evidence[pid] = {
@@ -1861,12 +2032,12 @@ def assess(inputs: Inputs) -> dict[str, Any]:
                 else "No authored pull requests or submitted reviews are stored."
             ),
             "why": (
-                "A pull request is linked to backend work only when one of its "
-                "recorded head SHAs is a qualifying commit of yours in the same "
-                "repository. A merged linked pull request corroborates that "
-                "implementation evidence but never raises its strength on its "
-                "own. Reviews are listed as reviewed work and never count as "
-                "implementation."
+                "A pull request is linked to backend work only when it contains "
+                "a qualifying commit of yours in the same repository: its head, "
+                "or a commit its recorded merge commit brought in. A merged "
+                "linked pull request corroborates that implementation evidence "
+                "but never raises its strength on its own. Reviews are listed as "
+                "reviewed work and never count as implementation."
             ),
             "metrics": {
                 "authored_linked": authored_linked,
@@ -1987,10 +2158,6 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         (evidence[i] for i in referenced if i in evidence),
         key=lambda e: (_sort_key_time(e["occurred_at"]), e["id"]),
     )
-    excluded_list = sorted(
-        excluded.values(),
-        key=lambda e: (_sort_key_time(e["committed_at"]), e["id"]),
-    )
 
     has_implementation = any(
         _STRENGTH_ORDER[implementation_levels[c]] >= _STRENGTH_ORDER[STRENGTH_LIMITED]
@@ -2001,14 +2168,39 @@ def assess(inputs: Inputs) -> dict[str, Any]:
         "signals": signals,
         "technologies": technologies,
         "evidence": evidence_list,
-        "excluded": excluded_list[:EXCLUDED_CAP],
-        "excluded_total": len(excluded_list),
+        "excluded": _listed_exclusions(excluded.values()),
+        "excluded_total": len(excluded),
         "excluded_by_reason": dict(sorted(excluded_counts.items())),
         "unclassified": unclassified[:UNCLASSIFIED_CAP],
         "unclassified_total": len(unclassified),
         "unclassified_by_reason": dict(sorted(unclassified_counts.items())),
         "ownership": ownership_rows,
     }
+
+
+def _listed_exclusions(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The exclusions to list: at most ``EXCLUDED_CAP``, merge commits last.
+
+    The newest few of every reason are always listed, so a frequent reason
+    cannot hide a rare one; the rest of the room goes to the newest records
+    that are not merge commits, then to merge commits. Totals count them all.
+    """
+
+    def order(e: dict[str, Any]) -> tuple[bool, float, str]:
+        is_merge = e["reason"] == "merge_commit"
+        return is_merge, _sort_key_time(e["committed_at"]), e["id"]
+
+    ranked = sorted(items, key=order)
+    if len(ranked) <= EXCLUDED_CAP:
+        return ranked
+    seen: dict[str, int] = defaultdict(int)
+    first: list[dict[str, Any]] = []
+    rest: list[dict[str, Any]] = []
+    for e in ranked:
+        seen[e["reason"]] += 1
+        few = seen[e["reason"]] <= EXCLUDED_MIN_PER_REASON
+        (first if few else rest).append(e)
+    return sorted([*first, *rest][:EXCLUDED_CAP], key=order)
 
 
 def _period(times: list[datetime]) -> dict[str, datetime | None]:
@@ -2583,7 +2775,9 @@ async def build_backend_assessment(
         coverage_blocks.append(block)
         caveats.extend(stream_issues(block))
 
-    result = assess(inputs)
+    # Pure CPU work on plain records (no session): run it in a thread so other
+    # requests, including the health check, are answered meanwhile.
+    result = await asyncio.to_thread(assess, inputs)
     for signal in result["signals"]:
         streams = set(signal["streams"])
         signal["caveats"] = [c for c in caveats if c["stream"] in streams]
@@ -2634,8 +2828,9 @@ LIMITATIONS = [
     "Unclassified files are listed only for server entry points beside a web "
     "framework and for backend/ or server/ directories. Other files no rule "
     "recognises (e.g. app/services/) are not listed, even in a backend project.",
-    "Pull-request files are not ingested; squash-merged pull requests do not "
-    "link to your commits.",
+    "Pull-request files are not ingested. Squash-merged and rebase-merged "
+    "pull requests, and those whose history was rewritten, do not link to your "
+    "commits; an unmerged one links only by its head commit.",
     "Gemfile, Gradle and other presence-only manifests list no dependencies, "
     "so their frameworks cannot be detected.",
     "Co-authored-by trailers are ignored; commits whose author GitHub could "

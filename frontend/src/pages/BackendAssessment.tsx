@@ -221,7 +221,11 @@ function AssessmentView({
             title={focusedSignal.title}
             groups={[
               { label: "Evidence", ids: focusedSignal.evidence_ids },
-              { label: "Corroborating pull requests (do not raise strength)", ids: focusedSignal.corroboration_ids },
+              {
+                label: "Corroborating pull requests (do not raise strength)",
+                ids: focusedSignal.corroboration_ids,
+                corroborating: true,
+              },
             ]}
             total={focusedSignal.evidence_total}
             evidenceById={evidenceById}

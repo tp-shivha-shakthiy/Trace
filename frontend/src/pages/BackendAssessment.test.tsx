@@ -179,13 +179,16 @@ describe("signals", () => {
     expect(document.body.textContent).not.toMatch(/\d\s*%|score/i);
   });
 
-  it("explains the rating, its limits and its caveats", async () => {
+  it("explains the rating and its limits, and refers to its caveats", async () => {
     renderPage([withAssessment({})]);
     const card = signalCard((await screen.findByText("API development")).textContent!);
     expect(within(card).getByText("Why this rating")).toBeTruthy();
     expect(within(card).getByText(/3\+ distinct paths/)).toBeTruthy();
     expect(within(card).getByText("API design quality.")).toBeTruthy();
-    expect(within(card).getByText(/without a complete changed-file list/)).toBeTruthy();
+    expect(card.textContent).toMatch(
+      /1 coverage caveat applies to this signal \(changed files\), listed under Coverage by stream/,
+    );
+    expect(within(card).queryByText(/without a complete changed-file list/)).toBeNull();
     expect(within(card).getByText("1 of 120 evidence items listed · 1 corroborating PR")).toBeTruthy();
   });
 });
@@ -209,7 +212,10 @@ describe("evidence exploration", () => {
       within(panel).getByText(/also in octocat\/api-fork \(counted once toward\s+strength\)/),
     ).toBeTruthy();
     expect(within(panel).getByText("Add orders endpoint")).toBeTruthy();
-    expect(within(panel).getByText(/Showing 2 of 120 items/)).toBeTruthy();
+    // The corroborating PR is not one of the 120, so it is counted apart, as on the card.
+    expect(
+      within(panel).getByText(/Showing 1 of 120 evidence items .* Plus 1 corroborating PR, counted separately/),
+    ).toBeTruthy();
 
     fireEvent.click(within(panel).getByRole("button", { name: "Close evidence" }));
     expect(screen.queryByRole("region", { name: "Evidence: API development" })).toBeNull();
@@ -232,6 +238,26 @@ describe("evidence exploration", () => {
     const panel = await screen.findByRole("region", { name: "Evidence: API development" });
     expect(within(panel).getByText("file-routes")).toBeTruthy();
     expect(within(panel).getByText(/was not included in the response/)).toBeTruthy();
+  });
+});
+
+describe("evidence counts", () => {
+  it("still reports the cap when corroborating PRs would fill the gap", async () => {
+    const base = assessedFixture();
+    // 1 of 2 listed plus 1 corroborating PR: adding them would hide that one is missing.
+    const signals = base.signals.map((s) => (s.key === "api" ? { ...s, evidence_total: 2 } : s));
+    renderPage([withAssessment({ signals })], "/me/assessment?signal=api");
+    const panel = await screen.findByRole("region", { name: "Evidence: API development" });
+    expect(within(panel).getByText(/Showing 1 of 2 evidence items/)).toBeTruthy();
+  });
+
+  it("shows no cap when every evidence item is listed", async () => {
+    const base = assessedFixture();
+    const signals = base.signals.map((s) => (s.key === "api" ? { ...s, evidence_total: 1 } : s));
+    renderPage([withAssessment({ signals })], "/me/assessment?signal=api");
+    const panel = await screen.findByRole("region", { name: "Evidence: API development" });
+    expect(within(panel).queryByText(/Showing/)).toBeNull();
+    expect(within(panel).getByText(/Source: evidence\[\].*Plus 1 corroborating PR, counted separately/)).toBeTruthy();
   });
 });
 
@@ -316,7 +342,20 @@ describe("coverage and limitations", () => {
     expect(within(row).getByText("unknown")).toBeTruthy();
     expect(within(row).getByText("1 current")).toBeTruthy();
     expect(within(panel).getByText("1 coverage caveat.")).toBeTruthy();
-    expect(within(panel).getAllByText(/without a complete changed-file list/)).toHaveLength(1);
+    // The full text appears once on the whole page; signals only refer to it.
+    expect(screen.getAllByText(/without a complete changed-file list/)).toHaveLength(1);
+    expect(within(panel).getByText(/without a complete changed-file list/)).toBeTruthy();
+  });
+
+  it("moves focus from a signal to the shared caveat list and keeps the route", async () => {
+    renderPage([withAssessment({})]);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Show coverage caveats for API development" }),
+    );
+    const list = screen.getByRole("group", { name: "Coverage caveats" });
+    expect(document.activeElement).toBe(list);
+    expect(within(list).getByText(/without a complete changed-file list/)).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe("");
   });
 
   it("reports repositories that were never synced apart from covered ones", async () => {
