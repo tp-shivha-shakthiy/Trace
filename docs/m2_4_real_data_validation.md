@@ -6,6 +6,9 @@ needs no database access, no owner (migration) credential and no new
 infrastructure. Each production change it lists needs the project owner's
 approval first.
 
+The procedure was run once, on 2026-12-22. The results are in the
+[production calibration report](#production-calibration-report-2026-12-22).
+
 ## The allowlist (`DEEP_SYNC_ALLOWED_GITHUB_IDS`)
 
 Deep jobs are created and run only when **both** hold:
@@ -108,7 +111,7 @@ change **who can read stored data**:
 | Turning deep sync off doesn't stop queued or paused jobs | **Resolved** for queued and paused jobs; a running slice may finish first (see above) |
 | No enforced read-only database access; `trace_app` can read OAuth tokens | **Unresolved, and avoided**: this procedure never touches the database |
 | No API shows deep records | **Mostly resolved since M1.6**: `GET /api/v1/me/assessments/backend` (M2.1) shows the deep job, per-stream coverage and evidence; `GET /api/v1/sync/{job_id}` shows the deep job's status to its owner |
-| Account not named; GitHub not signed in | **Open**: owner actions (below) |
+| Account not named; GitHub not signed in | **Resolved for the 2026-12-22 run**; owner actions (below) for any later run |
 
 ## What the owner must approve (in this order)
 
@@ -176,3 +179,208 @@ The OAuth app requests no scope, so only **public** repositories are synced.
   and the Render dashboard do.
 - **Database-level access.** Endpoint checks say nothing about who else can
   read the stored data or tokens through the database role.
+
+## Production calibration report (2026-12-22)
+
+Results of the one controlled run of this procedure. It records what was
+observed. **Nothing in it has been fixed or changed**: application code,
+assessment rules and tests are as they were during the run.
+
+How sure each statement is:
+
+- **Confirmed**: seen in the endpoint responses, on GitHub or in Git history,
+  or in the deployed rules.
+- **Hypothesis**: a likely explanation that was not verified.
+
+### Verdict
+
+What the assessment credits was accurate in every check made. What it leaves
+out is not reliable: it missed real backend work in three repositories and
+did not report most of it. A low or empty result must not be read as a lack
+of backend work.
+
+### The run
+
+| Item | Observed |
+|---|---|
+| Account | `tp-shivha-shakthiy`, GitHub id `201417089` |
+| Deployed commit, rules version | `4c0f0a7`, `m2.3-backend-3` |
+| Deep job | `83016080-0753-4f19-a6c8-2747744a5554`, the only one run |
+| Result | `succeeded`, `deep_incomplete: false`, no error message |
+| Assessment | `assessed`, `provisional: false` |
+
+Timeline (UTC):
+
+| Time | Event |
+|---|---|
+| 10:22:52 | Job created after sign-in |
+| 13:31:19 | Start of the first run seen while monitoring. Three repositories were already complete and a fourth partly done, so earlier work had been kept |
+| about 13:43 | Paused with `budget_reserve` (the 40% rate-limit reserve) |
+| 14:32:20 | Resumed without intervention |
+| 14:37:30 | Finished |
+
+The owner then set `DEEP_SYNC_ENABLED=false`. That is the owner's report: no
+endpoint shows the setting. At 15:29 the service was healthy, the results
+were intact and this was still the latest deep job.
+
+**The gap of about three hours before 13:31.**
+
+- Confirmed: the job was created at 10:22:52, was not finished, and its next
+  observed start was 13:31:19, at about the time the TRACE page was reopened.
+- Hypothesis: Render's free plan put the idle service to sleep, which stopped
+  the in-process worker until a request woke it. The Render logs for that
+  period were not checked, so this is a **suspected** cause.
+
+### Coverage
+
+All 17 selected repositories were covered. In each, the commit window and the
+pull-request listing were complete, the manifest status was `ok`, and no
+commit's file list was left pending, excluded or unavailable.
+
+| Repository | Commits | Pull requests | Manifests | Commit count against Git |
+|---|---|---|---|---|
+| AlgoBuddy | 5 | 0 | 4 | match |
+| IDS_AblationStudy | 57 | 6 | 2 | match |
+| Intrusion-Detection-System | 23 | 1 | 1 | match |
+| NeuroBridge_ | 115 | 0 | 3 | match |
+| Neurobridge | 17 | 0 | 2 | match |
+| Portfolio | 64 | 8 | 1 | match |
+| ST-HF-VVI-ReID | 38 | 0 | 1 | match |
+| Sieve-of-Erathosthenes | 30 | 1 | 5 | match |
+| Trace | 87 | 9 | 11 | match |
+| VantaAI | 19 | 0 | 4 | match |
+| Vitalis | 16 | 0 | 6 | match |
+| aboutcode | 0 | 0 | 5 | not compared |
+| devtrack | 0 | 0 | 20 | match |
+| googledeepmindhackathon-conclave | 35 | 0 | 2 | match (see below) |
+| iloveAgents | 2 | 0 | 2 | not compared |
+| sthf-vi-reid | 63 | 20 | 1 | match |
+| tp-shivha-shakthiy | 31 | 0 | 0 | not compared |
+| **Total** | **602** | **45** | **70** | 14 of 17 compared |
+
+### Checks against GitHub
+
+- **Commit counts.** Compared with the owner's commits on the default branch
+  since 2025-12-22T10:22:52Z, selected by Git author name rather than GitHub
+  id. All 14 compared repositories match. Git shows 36 commits for
+  googledeepmindhackathon-conclave because one was made after the sync.
+- **Attribution.** All 126 commit-file records carry one of the owner's Git
+  author names, the commit does change the recorded path, and it is reachable
+  from the default branch. Of the 45 stored pull requests, the 40 opened by
+  the owner were listed as authored, and the 5 opened by a collaborator were
+  not credited.
+- **Links.** All 167 distinct links, from the 190 evidence items and the 100
+  listed excluded records, returned HTTP 200 without a redirect.
+
+### Ratings and what they rest on
+
+| Signal | Strength | Paths | Commits | Repositories |
+|---|---|---|---|---|
+| API implementation | Moderate | 6 | 16 | 1 (Trace) |
+| Database and persistence | Moderate | 11 | 16 | 1 (Trace) |
+| Backend testing | Moderate | 49 | 38 | 1 (Trace) |
+
+Frameworks, pull requests and ownership have no strength rating by design.
+
+The evidence base is narrow: one account, and one repository behind all three
+ratings. Moderate is plausible for Trace, but Limited and Strong never
+occurred, so this run does not validate the thresholds.
+
+### Candidate repositories
+
+| Repository | Outcome |
+|---|---|
+| Trace | Credited as expected |
+| VantaAI | **Missed**: `backend/server.js`, 8 commits. The Express and FastAPI dependencies were detected |
+| Sieve-of-Erathosthenes | **Missed**: `backend/main.py`, 3 commits. The FastAPI dependency was detected |
+| NeuroBridge_ | **Missed**: 47 JavaScript files under `backend/adaptive/` in 17 commits, 25 of them tests. Other contributors' router and model work was correctly not credited |
+| sthf-vi-reid, IDS_AblationStudy | No backend credit, as expected: machine-learning projects with no backend dependency in `requirements.txt` |
+| devtrack, googledeepmindhackathon-conclave | No API, persistence or testing credit, as expected |
+
+Counts are the owner's non-merge commits in the window. Whether the 25
+NeuroBridge_ tests should all count as backend tests is a judgement; they
+exercise code under `backend/`.
+
+### Findings by severity
+
+Every finding is confirmed unless it says otherwise. None is fixed.
+
+**High**
+
+1. **Missed evidence is not reported (first priority).** None of the missed
+   files above appears in `excluded[]`, and no exclusion reason covers them.
+   Files that match no rule, and tests outside a recognised backend scope,
+   are skipped without a record. The owner cannot tell "no backend work" from
+   "backend work TRACE did not recognise".
+2. **Common backend layouts are not recognised.**
+   - `backend/server.js`, `backend/main.py` and the 22 non-test NeuroBridge_
+     files match no path rule, even where the manifest declares a web
+     framework.
+   - The 25 NeuroBridge_ tests match the test rule but are dropped, because
+     their nearest `package.json` (the repository root) declares no backend
+     dependency.
+   - One NeuroBridge_ Supabase migration (`supabase/migrations/...sql`) was
+     not credited either, although that `package.json` declares
+     `@supabase/supabase-js`. This one **was** reported, as
+     `generic_path_without_dependency`.
+
+**Medium**
+
+3. **A sync can stall for hours.** The three-hour gap is confirmed; idle sleep
+   on Render's free plan is the suspected cause, not a confirmed one.
+4. **Pull requests are under-linked.** 4 of the 40 authored pull requests link
+   to backend work. Trace #6, #7 and #8 changed files under `app/` and
+   `tests/` but show "relevance unknown", because linking uses only the head
+   commit, which in each was a documentation or frontend commit.
+5. **The assessment endpoint is slow.** Two timed requests took 10.6 s and
+   8.7 s (226 KB response). The cause was not investigated.
+
+**Low**
+
+6. **The page repeats and crowds information.** The same 6 manifest caveats
+   appear on four signals and again in the coverage section. Merge commits
+   take 43 of the 100 listed excluded records (88 of 209 in total).
+7. **The page does not update itself.** It still said the sync was running
+   after the job had finished, until it was reloaded.
+
+### Deferred M2.3 findings
+
+| Finding | Result |
+|---|---|
+| Caveats repeated on every signal | **Confirmed** on four of the six signals, and again in the coverage section |
+| Test runners counted in the frameworks per-level counts | **Confirmed**: pytest, Vitest and Jest are among the 9 technologies |
+| Evidence caps not shown in the page | **Refuted**: it shows, for example, "50 of 124" evidence items and "100 of 209" excluded records |
+| Strength thresholds unvalidated on real data | **Partly exercised**: only Moderate occurred, in one repository |
+| Gradle and Gemfile projects losing evidence | Not exercised |
+| Links after a repository is renamed or recreated | Not exercised |
+| Unparsed nested manifest hiding its parent | Not exercised: no manifest was reported as unparsed |
+| `api.py`, `db.py`, `views.py` counting as Limited without a dependency | Not exercised |
+| Ruby tests no longer counting | Not exercised |
+| Shown-of-total count including corroborating pull requests | Not checked |
+| Hand-written frontend test fixture | Not checked against this response |
+
+The findings not confirmed or refuted stay deferred.
+
+### Limitations of this validation
+
+- One account, one run, public repositories only, 365 days, default branches
+  only.
+- The limits in "What these endpoints cannot show" all applied. In
+  particular, duplicates, stored patches, checkpoint history, rate-limit
+  figures and database access were not checked, and `trace_app` can still
+  read stored tokens.
+- Only 100 of the 209 excluded records are listed, so the other 109 were not
+  inspected.
+- Three repositories' commit counts, and the pull-request and manifest counts
+  of most repositories, were not compared with GitHub.
+- No review was stored, so review evidence was not exercised. No evidence
+  item came from a commit shared between repositories, so fork
+  de-duplication of credited work was not exercised either.
+- The optional second-account check (step 8) was not done. The run shows that
+  the allowlist admits the listed account, not that it refuses another one in
+  production; automated tests cover refusal.
+- Step 5 names `commits.resolved_to`, which the endpoint does not return. It
+  gives `as_of` and `resolved_from`, so the default-branch head was not
+  checked that way.
+- Missed backend work was looked for only in the candidate repositories.
+  Others may contain more.
