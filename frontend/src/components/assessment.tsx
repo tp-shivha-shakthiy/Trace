@@ -269,6 +269,20 @@ export function caveatKey(c: AssessmentCaveat): string {
   return `${c.stream}|${c.repository}|${c.issue}`;
 }
 
+const COVERAGE_CAVEATS_ID = "coverage-caveats";
+
+/** Moves to the one full caveat list. Not a link: the app's routes use the URL hash. */
+function showCoverageCaveats() {
+  const list = document.getElementById(COVERAGE_CAVEATS_ID);
+  list?.focus({ preventScroll: true });
+  list?.scrollIntoView?.({ block: "start" });
+}
+
+/** The streams a signal's caveats are about, in the API's order, each once. */
+function caveatStreams(caveats: AssessmentCaveat[]): string {
+  return [...new Set(caveats.map((c) => STREAM_LABEL[c.stream].toLowerCase()))].join(", ");
+}
+
 export function SignalCard({
   signal,
   selected,
@@ -324,15 +338,23 @@ export function SignalCard({
       )}
 
       {signal.caveats.length > 0 && (
-        <Notice tone="warn" icon="alert">
-          <strong>{plural(signal.caveats.length, "coverage caveat")}</strong>
-          <ul className="plain-list">
-            {signal.caveats.map((c) => (
-              <li key={caveatKey(c)}>
-                {STREAM_LABEL[c.stream]} · <span className="mono">{c.repository}</span>: {c.issue}
-              </li>
-            ))}
-          </ul>
+        <Notice
+          tone="warn"
+          icon="alert"
+          actions={
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={showCoverageCaveats}
+              aria-label={`Show coverage caveats for ${signal.title}`}
+            >
+              Show
+            </button>
+          }
+        >
+          <strong>{plural(signal.caveats.length, "coverage caveat")}</strong>{" "}
+          {signal.caveats.length === 1 ? "applies" : "apply"} to this signal ({caveatStreams(signal.caveats)}), listed
+          under Coverage by stream.
         </Notice>
       )}
 
@@ -497,6 +519,8 @@ function EvidenceItem({ item }: { item: AssessmentEvidence }) {
 export interface EvidenceGroup {
   label: string;
   ids: string[];
+  /** Corroborating pull requests: listed, but not part of `total`. */
+  corroborating?: boolean;
 }
 
 export function EvidencePanel({
@@ -508,12 +532,16 @@ export function EvidencePanel({
 }: {
   title: string;
   groups: EvidenceGroup[];
-  /** Full count reported by the API, when larger than the ids listed. */
+  /** The API's full count of evidence items; corroborating pull requests are not in it. */
   total: number | null;
   evidenceById: Map<string, AssessmentEvidence>;
   onClose: () => void;
 }) {
-  const listed = groups.reduce((n, g) => n + g.ids.length, 0);
+  const count = (wanted: boolean) =>
+    groups.filter((g) => Boolean(g.corroborating) === wanted).reduce((n, g) => n + g.ids.length, 0);
+  const listed = count(false);
+  const corroborating = count(true);
+  const plus = corroborating > 0 ? ` Plus ${plural(corroborating, "corroborating PR")}, counted separately.` : "";
   return (
     <Panel
       title={`Evidence: ${title}`}
@@ -525,11 +553,11 @@ export function EvidencePanel({
       }
       footer={
         total !== null && total > listed
-          ? `Showing ${formatNumber(listed)} of ${formatNumber(total)} items (the API lists at most 50 per signal).`
-          : "Source: evidence[] referenced by id"
+          ? `Showing ${formatNumber(listed)} of ${formatNumber(total)} evidence items (the API lists at most 50 per signal).${plus}`
+          : `Source: evidence[] referenced by id.${plus}`
       }
     >
-      {listed === 0 ? (
+      {listed + corroborating === 0 ? (
         <p className="muted">No evidence records.</p>
       ) : (
         <div className="stack">
@@ -668,7 +696,13 @@ export function CoveragePanel({
         </div>
       )}
       {caveats.length > 0 && (
-        <div style={{ padding: "var(--space-4) var(--space-5)" }}>
+        <div
+          id={COVERAGE_CAVEATS_ID}
+          role="group"
+          aria-label="Coverage caveats"
+          tabIndex={-1}
+          style={{ padding: "var(--space-4) var(--space-5)", scrollMarginTop: 72 }}
+        >
           <Notice tone="warn" icon="alert">
             <strong>{plural(caveats.length, "coverage caveat")}.</strong> Signals that rely on these
             streams may be missing evidence.
@@ -702,7 +736,7 @@ export function ExcludedPanel({
       description="Commits and changed files the rules set aside: merge commits, commits with missing or uncertain parent data, commits not verified as yours, removed, binary or rename-only files, and generic paths without a matching dependency. They never count as evidence. Vendored, lock and generated files are skipped without being listed."
       footer={
         total > excluded.length
-          ? `Listing ${formatNumber(excluded.length)} of ${formatNumber(total)} (the API lists at most 100). Source: excluded[], excluded_by_reason`
+          ? `Listing ${formatNumber(excluded.length)} of ${formatNumber(total)} (the API lists at most 100: the newest of every reason, merge commits last). Source: excluded[], excluded_by_reason`
           : "Source: excluded[], excluded_by_reason"
       }
     >
