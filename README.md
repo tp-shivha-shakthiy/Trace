@@ -676,6 +676,23 @@ activity, 2.0 per-repository cap) are **no longer used anywhere**.
 - **Repository cap:** total intensity is capped at `1.50` per repository per
   domain.
 
+**Demonstrated or inferred** (`intelligence`, `domain_signals`): metadata says
+what a repository is about, not what the developer did there.
+
+- A repository demonstrates a domain only with a recorded contribution of the
+  developer's own: a push, pull request or stored commit. A **fork** needs at
+  least 3 changed code files in at least 2 of their own commits; a push alone may
+  only have brought it up to date. Its name and description are the upstream's
+  words, so they count only beside a changed language of the same domain.
+- A **general-purpose language** never demonstrates a domain by itself. It counts
+  at most as much as the topics and keywords for the same domain, or in full
+  beside a language written for that domain (e.g. CSS for frontend).
+- When the developer's changed files are stored (deep sync), only the languages
+  they changed count.
+- Repositories sharing at least half of the developer's commits in the smaller
+  one are **copies of one project** and count once.
+- Any other domain is `inferred`: listed with its repositories and score `0`.
+
 **Developer level:** repository intensities are summed per domain and
 normalized as `score = min(1.0, raw / 3.0)` (rounded to 2 decimals in
 `intelligence`, 3 in `domain_signals`).
@@ -686,7 +703,7 @@ normalized as `score = min(1.0, raw / 3.0)` (rounded to 2 decimals in
   not create a domain.
 - **Strength** (`intelligence`): `strong` when score ≥ `0.70` and
   (≥ 2 repositories or score ≥ `0.85`); `moderate` when score ≥ `0.40`;
-  otherwise `emerging`.
+  otherwise `emerging`; `inferred` when nothing demonstrates the domain.
 - **Confidence** (`domain_signals`): `high` requires ≥ 2 repositories, both
   language and keyword evidence, activity, and raw ≥ `2.4`; `medium` requires
   language **and** keyword evidence or ≥ 2 repositories; otherwise `low`.

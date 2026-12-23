@@ -27,8 +27,16 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import DeveloperNotFoundError
-from app.models import Developer, FetchedDeveloper, GithubEvent, Repository
+from app.models import (
+    Commit,
+    CommitFile,
+    Developer,
+    FetchedDeveloper,
+    GithubEvent,
+    Repository,
+)
 from app.services.domains import (
+    LANGUAGE_BY_SUFFIX,
     DomainAggregate,
     IntelligenceService,
     KeywordDomainInference,
@@ -72,6 +80,104 @@ def _aggregate_domains(repos: list[Repository]) -> dict[str, DomainAggregate]:
         if repo.domains
     ]
     return aggregate_repository_domains(pairs)
+
+
+# Events that record the developer's own work in a repository (the unified types
+# of app/normalizers.py). Issues, stars, forks and comments do not.
+_CONTRIBUTION_EVENTS = frozenset({"commit", "pull_request"})
+
+
+async def _own_work(
+    session: AsyncSession, developer: Developer, owner_id: int | None
+) -> dict[int, dict]:
+    """The developer's own commits per repository, as domain-evidence fields.
+
+    Only a deep-synced owner has any; other profiles get an empty dict. Merge
+    commits are left out: they bring in work that is counted where it was done.
+    """
+    own = (
+        Commit.owner_id == owner_id,
+        Commit.developer_id == developer.id,
+        func.cardinality(Commit.parent_shas) < 2,
+    )
+    commits = {
+        row.repository_id: row.commits
+        for row in await session.execute(
+            select(Commit.repository_id, func.count().label("commits"))
+            .where(*own)
+            .group_by(Commit.repository_id)
+        )
+    }
+    if not commits:
+        return {}
+    # The extension, or the whole name of a file without one.
+    suffix = func.lower(func.substring(CommitFile.path, "[^./]+$"))
+    files: dict[int, int] = {}
+    languages: dict[int, set[str]] = {}
+    for row in await session.execute(
+        select(
+            CommitFile.repository_id,
+            suffix.label("suffix"),
+            func.count(CommitFile.path.distinct()).label("files"),
+        )
+        .join(Commit, Commit.id == CommitFile.commit_id)
+        .where(*own, CommitFile.status != "removed")
+        .group_by(CommitFile.repository_id, suffix)
+    ):
+        changed = languages.setdefault(row.repository_id, set())
+        language = LANGUAGE_BY_SUFFIX.get(row.suffix or "")
+        if language is not None:
+            changed.add(language)
+            files[row.repository_id] = files.get(row.repository_id, 0) + row.files
+    shared = (
+        select(Commit.sha)
+        .where(*own)
+        .group_by(Commit.sha)
+        .having(func.count(Commit.repository_id.distinct()) > 1)
+    )
+    copied: dict[int, set[str]] = {}
+    for row in await session.execute(
+        select(Commit.repository_id, Commit.sha).where(*own, Commit.sha.in_(shared))
+    ):
+        copied.setdefault(row.repository_id, set()).add(row.sha)
+    histories = _shared_histories(commits, copied)
+    return {
+        repository_id: {
+            "own_commits": count,
+            "own_code_files": files.get(repository_id, 0),
+            "changed_languages": (
+                frozenset(languages[repository_id])
+                if repository_id in languages
+                else None
+            ),
+            "history_id": histories.get(repository_id),
+        }
+        for repository_id, count in commits.items()
+    }
+
+
+def _shared_histories(
+    commits: dict[int, int], shared: dict[int, set[str]]
+) -> dict[int, str]:
+    """Group repositories that hold mostly the same commits of the developer.
+
+    Two repositories are copies when at least half of the smaller one's commits
+    are also in the other. A fork with mostly new work stays its own project.
+    """
+    group = {repository_id: repository_id for repository_id in shared}
+
+    def root(repository_id: int) -> int:
+        while group[repository_id] != repository_id:
+            repository_id = group[repository_id]
+        return repository_id
+
+    ordered = sorted(shared)
+    for i, a in enumerate(ordered):
+        for b in ordered[i + 1 :]:
+            if 2 * len(shared[a] & shared[b]) >= min(commits[a], commits[b]):
+                low, high = sorted((root(a), root(b)))
+                group[high] = low
+    return {rid: f"history:{root(rid)}" for rid in ordered}
 
 
 def _public_event_filter():
@@ -245,6 +351,7 @@ async def _assemble_profile(
     events_by_type: dict[str, int] = {}
     events_by_repo: dict[int, int] = {}
     events_by_domain: dict[str, int] = {}
+    contributed_repos: set[int] = set()
     for row in event_rows:
         events_by_type[row.event_type] = (
             events_by_type.get(row.event_type, 0) + row.count
@@ -252,6 +359,8 @@ async def _assemble_profile(
         events_by_repo[row.repository_id] = (
             events_by_repo.get(row.repository_id, 0) + row.count
         )
+        if row.event_type in _CONTRIBUTION_EVENTS:
+            contributed_repos.add(row.repository_id)
         repo = repo_by_id.get(row.repository_id)
         if repo and repo.domains:
             for domain in repo.domains:
@@ -272,6 +381,7 @@ async def _assemble_profile(
 
     last_activity_at = recent_events[0].occurred_at if recent_events else None
 
+    own_work = await _own_work(session, developer, owner_id)
     repo_evidences = [
         RepositoryDomainEvidence(
             full_name=repo.full_name,
@@ -281,6 +391,9 @@ async def _assemble_profile(
             languages=repo.languages or {},
             topics=repo.topics or [],
             event_count=events_by_repo.get(repo.id, 0),
+            is_fork=repo.is_fork,
+            contributed=repo.id in contributed_repos or repo.id in own_work,
+            **own_work.get(repo.id, {}),
         )
         for repo in repos
     ]

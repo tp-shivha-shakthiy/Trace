@@ -40,6 +40,7 @@ export default function Overview() {
     return {
       repositories,
       findings,
+      strongest: findings.filter((f) => f.domain.strength !== "inferred"),
       months: mergeMonths(profiles),
       activity: allActivity(profiles).slice(0, 8),
       eventTypes: sortedEntries(sumRecords(profiles.map((p) => p.summary.activity))),
@@ -162,7 +163,7 @@ export default function Overview() {
                 <h2 id="findings-heading" className="panel-title">
                   Strongest findings
                 </h2>
-                <p className="panel-desc">Domains TRACE identified, ranked by evidence strength and score.</p>
+                <p className="panel-desc">Domains TRACE identified, demonstrated by recorded work, ranked by evidence strength and score.</p>
               </div>
               {data.findings.length > 0 && (
                 <Link to="/insights" className="btn btn-sm">
@@ -170,18 +171,18 @@ export default function Overview() {
                 </Link>
               )}
             </div>
-            {data.findings.length === 0 ? (
+            {data.strongest.length === 0 ? (
               <Panel>
                 <EmptyState
                   compact
                   icon="insight"
                   title="No findings yet"
-                  description="TRACE has not found language, topic or keyword evidence that passes the minimum-evidence rule."
+                  description="No domain is demonstrated by recorded work yet. Insights also lists domains that are only inferred."
                 />
               </Panel>
             ) : (
               <div className="grid grid-cards">
-                {data.findings.slice(0, 3).map((finding) => (
+                {data.strongest.slice(0, 3).map((finding) => (
                   <InsightCard key={finding.id} finding={finding} showDeveloper={members.length > 1} />
                 ))}
               </div>

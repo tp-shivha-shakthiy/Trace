@@ -13,7 +13,7 @@ import type {
   RepositorySummary,
 } from "../types";
 
-export const STRENGTH_ORDER = { strong: 3, moderate: 2, emerging: 1 } as const;
+export const STRENGTH_ORDER = { strong: 3, moderate: 2, emerging: 1, inferred: 0 } as const;
 
 // --- Repositories ---------------------------------------------------------
 

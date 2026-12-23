@@ -90,7 +90,7 @@ export default function Insights() {
       ) : (
         <>
           <div className="grid grid-metrics">
-            {(["strong", "moderate", "emerging"] as DomainStrength[]).map((level) => (
+            {(["strong", "moderate", "emerging", "inferred"] as DomainStrength[]).map((level) => (
               <button
                 key={level}
                 type="button"

@@ -389,7 +389,7 @@ function ProfileView({
         <MetricCard icon="activity" label="Events" value={formatNumber(summary.total_events)} source="summary.total_events" />
         <MetricCard
           icon="insight"
-          label="Domains inferred"
+          label="Domains found"
           value={profile.intelligence ? profile.intelligence.domains.length : summary.domain_signals.length}
           source={profile.intelligence ? "intelligence.domains" : "summary.domain_signals"}
         />
