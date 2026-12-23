@@ -153,7 +153,9 @@ export default function EvidenceExplorer() {
                       {showDeveloper ? `@${finding.developer.username} · ` : ""}
                       {plural(finding.domain.repository_count, "repo")} · {finding.signalCount} signals
                     </span>
-                    <span className="mono">{finding.domain.score.toFixed(2)}</span>
+                    <span className="mono">
+                      {finding.domain.strength === "inferred" ? "" : finding.domain.score.toFixed(2)}
+                    </span>
                   </span>
                 </button>
               ))}
@@ -276,7 +278,7 @@ function FindingDetail({
             </div>
             <div className="row row-wrap">
               <StrengthBadge strength={domain.strength} />
-              <ScoreMeter score={domain.score} />
+              {domain.strength !== "inferred" && <ScoreMeter score={domain.score} />}
             </div>
           </div>
           <p className="muted">
@@ -285,7 +287,17 @@ function FindingDetail({
             {Object.entries(typeCounts)
               .map(([type, n]) => `${n} ${type} ${n === 1 ? "signal" : "signals"}`)
               .join(", ")}
-            . The evidence score of {domain.score.toFixed(2)} maps to <b>{domain.strength}</b> strength.
+            .{" "}
+            {domain.strength === "inferred" ? (
+              <>
+                This is <b>inferred</b> from what the repositories are about. None of it shows the developer&apos;s own work
+                in this domain, so it has no score.
+              </>
+            ) : (
+              <>
+                The evidence score of {domain.score.toFixed(2)} maps to <b>{domain.strength}</b> strength.
+              </>
+            )}
           </p>
           <div className="row row-wrap" style={{ gap: "var(--space-2) var(--space-4)", fontSize: "var(--text-sm)" }}>
             <span className="row">

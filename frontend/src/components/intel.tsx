@@ -6,12 +6,19 @@ import type { Confidence, DomainSignal, DomainStrength, EvidenceSignal } from ".
 import { Icon, type IconName } from "./Icon";
 import { Avatar, Badge } from "./ui";
 
-const STRENGTH_LEVEL: Record<DomainStrength, number> = { emerging: 1, moderate: 2, strong: 3 };
+const STRENGTH_LEVEL: Record<DomainStrength, number> = { inferred: 0, emerging: 1, moderate: 2, strong: 3 };
 
 export function StrengthBadge({ strength }: { strength: DomainStrength }) {
   const level = STRENGTH_LEVEL[strength] ?? 0;
   return (
-    <span className="badge strength" title={`Evidence strength: ${strength}`}>
+    <span
+      className="badge strength"
+      title={
+        strength === "inferred"
+          ? "Suggested by repository metadata; none of the developer's own work demonstrates it"
+          : `Evidence strength: ${strength}`
+      }
+    >
       <span className="strength-bars" aria-hidden="true">
         {[1, 2, 3].map((n) => (
           <span key={n} data-on={n <= level} />
@@ -109,7 +116,11 @@ export function InsightCard({
       )}
       <div className="insight-foot">
         <div className="row row-wrap" style={{ gap: "var(--space-3)" }}>
-          <ScoreMeter score={domain.score} />
+          {domain.strength === "inferred" ? (
+            <span className="subtle">Not demonstrated, not scored</span>
+          ) : (
+            <ScoreMeter score={domain.score} />
+          )}
           <span className="subtle" style={{ fontSize: "var(--text-xs)" }}>
             {Object.entries(byType)
               .map(([type, n]) => `${n} ${type}`)

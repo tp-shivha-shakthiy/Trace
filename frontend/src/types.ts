@@ -1,7 +1,8 @@
 // Types mirroring the TRACE API response schemas (app/schemas.py).
 
 export type Confidence = "high" | "medium" | "low";
-export type DomainStrength = "emerging" | "moderate" | "strong";
+/** "inferred": suggested by repository metadata only; not a strength, score 0. */
+export type DomainStrength = "inferred" | "emerging" | "moderate" | "strong";
 
 export interface EvidenceSignal {
   type: string;
