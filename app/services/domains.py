@@ -17,7 +17,7 @@ Signals (only fields that TRACE actually persists across ``repositories`` and
                     activity alone never creates a domain
 
 Scoring & Deduplication:
-* Language evidence: share of bytes * 1.0 (max 1.0 per repo).
+* Language evidence: share of bytes * 1.0 (max 1.0 per repo), limited as below.
 * Topic evidence: 0.50 per matched topic.
 * Name keyword: 0.25 per matched name keyword.
 * Description keyword: 0.20 per matched description keyword.
@@ -26,17 +26,31 @@ Scoring & Deduplication:
 * Activity amplification: 0.20 * min(1.0, events / 50) for signaled domains.
 * Max intensity per repo per domain: 1.50.
 
+Demonstrated or inferred:
+* Metadata says what a repository is about, not what the developer did. It
+  demonstrates a domain only in a repository with a recorded contribution of
+  the developer's own (``RepositoryDomainEvidence.demonstrates``); a fork needs
+  several code files changed in several commits, and its name and description,
+  the upstream's words, count only beside a language changed for that domain.
+* A general-purpose language never demonstrates a domain by itself: it counts at
+  most as much as the topics and keywords that point to the same domain, or in
+  full beside a language that belongs to that domain (``DOMAIN_LANGUAGES``).
+* When the developer's changed files are known, only languages they changed count.
+* Repositories that share most of their history (``history_id``) are one project.
+* Everything else is ``inferred``: listed without a score, never as a strength.
+
 Aggregation & Minimum-Evidence Rule:
 * Total developer domain score: min(1.0, round(raw / 3.0, 2)).
 * Minimum-evidence rule: single weak keywords (e.g. repo name containing 'data' alone)
   are filtered out. A domain requires confirmed language evidence, explicit topic
   evidence, or multiple distinct keywords with raw intensity >= 0.40.
-* Strength levels: emerging, moderate, strong (no unverified employment claims).
+* Strength levels: emerging, moderate, strong (no unverified employment claims),
+  or inferred when nothing demonstrates the domain.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from re import IGNORECASE, compile
 from typing import Protocol
@@ -86,6 +100,27 @@ LANGUAGE_DOMAINS: dict[str, set[str]] = {
     "PLpgSQL": {"data", "backend"},
     "Jupyter Notebook": {"data", "ml"},
     "Lua": {"gaming"},
+}
+
+# Languages written for one domain. Any other language is general purpose: it
+# cannot tell, say, a web service from a model or a script.
+DOMAIN_LANGUAGES: dict[str, frozenset[str]] = {
+    "frontend": frozenset({"html", "css", "vue", "svelte"}),
+    "mobile": frozenset({"swift", "objective-c"}),
+    "devops": frozenset({"dockerfile"}),
+}
+
+# File extension, or whole name without one -> the language GitHub reports.
+LANGUAGE_BY_SUFFIX: dict[str, str] = {
+    "py": "Python", "go": "Go", "rs": "Rust", "java": "Java", "kt": "Kotlin",
+    "kts": "Kotlin", "swift": "Swift", "m": "Objective-C", "mm": "Objective-C",
+    "c": "C", "h": "C", "cpp": "C++", "cc": "C++", "cxx": "C++", "hpp": "C++",
+    "cs": "C#", "js": "JavaScript", "jsx": "JavaScript", "mjs": "JavaScript",
+    "cjs": "JavaScript", "ts": "TypeScript", "tsx": "TypeScript", "html": "HTML",
+    "css": "CSS", "vue": "Vue", "svelte": "Svelte", "php": "PHP", "rb": "Ruby",
+    "scala": "Scala", "r": "R", "jl": "Julia", "sh": "Shell",
+    "dockerfile": "Dockerfile", "makefile": "Makefile", "sql": "SQL",
+    "ipynb": "Jupyter Notebook", "lua": "Lua",
 }
 
 # keyword -> domain, matched against topics / name / description
@@ -162,6 +197,9 @@ DOMAIN_KEYWORDS: list[tuple[set[str], str]] = [
 
 MAX_DOMAINS_PER_REPOSITORY = 3
 
+# Suggested by repository metadata only; not a strength.
+STRENGTH_INFERRED = "inferred"
+
 # --- Scoring weights & limits (V1 deterministic evidence model) ---
 _WEIGHT_LANGUAGE = 1.0           # max per-domain intensity from 100% byte share
 _WEIGHT_TOPIC = 0.50             # per distinct matched topic
@@ -173,6 +211,10 @@ _ACTIVITY_EVENT_SCALE = 50       # events needed for full activity contribution
 _REPO_CONTRIBUTION_CAP = 1.50    # max intensity a single repo yields per domain
 _SCORE_SCALE = 3.0               # raw intensity -> score (score = min(1, raw/3))
 _CONFIDENCE_RAW_HIGH = 2.4       # raw threshold for legacy "high" confidence tier
+# A fork demonstrates something from this much of the developer's own work on
+# (the Backend/API assessment's minimum for "moderate"); less is a small fix.
+_FORK_MIN_CODE_FILES = 3
+_FORK_MIN_COMMITS = 2
 _MIN_INTENSITY = 1e-9            # threshold below which intensity is ignored
 _MAX_EVIDENCE_LINES = 4          # summary lines shown per domain in legacy format
 
@@ -215,7 +257,7 @@ class DomainIntelligence:
     """Developer-level intelligence for a technical domain."""
 
     name: str  # e.g. "Backend"
-    strength: str  # "strong", "moderate", "emerging"
+    strength: str  # "strong", "moderate", "emerging", "inferred"
     score: float
     repository_count: int
     repositories: list[RepositoryEvidence]
@@ -251,6 +293,29 @@ class RepositoryDomainEvidence:
     languages: dict[str, int]
     topics: list[str]
     event_count: int
+    is_fork: bool = False
+    # A push, pull request or commit of the developer's own is recorded here.
+    contributed: bool = False
+    # The developer's own non-merge commits, and the code files they changed.
+    # ``changed_languages`` is None when the changed files are not known.
+    own_commits: int = 0
+    own_code_files: int = 0
+    changed_languages: frozenset[str] | None = None
+    # Shared by repositories that hold mostly the same commits; None: its own.
+    history_id: str | None = None
+
+    @property
+    def demonstrates(self) -> bool:
+        """Whether the developer's own work here is recorded, not only the repo."""
+        if self.is_fork:
+            # Pushing to a fork may only bring it up to date with its upstream.
+            return (
+                self.own_code_files >= _FORK_MIN_CODE_FILES
+                and self.own_commits >= _FORK_MIN_COMMITS
+            )
+        if self.changed_languages is not None:
+            return bool(self.changed_languages)
+        return self.contributed
 
 
 @dataclass(frozen=True)
@@ -314,7 +379,24 @@ class _RepoDomainEvidence:
     languages: dict[str, list[str]]
     keywords: dict[str, list[str]]
     signals: dict[str, list[EvidenceSignal]]
-    has_activity: bool
+    language_intensity: dict[str, float]
+    keyword_intensity: dict[str, float]
+
+
+@dataclass
+class _DomainEvidence:
+    """What a developer's repositories say about one domain."""
+
+    demonstrated: bool
+    # The repositories that support it, one per project, with their intensity.
+    repositories: list[tuple[RepositoryDomainEvidence, _RepoDomainEvidence, float]]
+
+    @property
+    def raw(self) -> float:
+        """Demonstrated intensity; what is only inferred scores nothing."""
+        if not self.demonstrated:
+            return 0.0
+        return sum(intensity for *_, intensity in self.repositories)
 
 
 class KeywordDomainInference:
@@ -362,92 +444,51 @@ class KeywordDomainInference:
         *,
         repositories: Iterable[RepositoryDomainEvidence] = (),
     ) -> DeveloperIntelligence:
-        raw: dict[str, float] = {}
-        # domain -> repository full_name (identity) -> evidence signals
-        repos_by_domain: dict[str, dict[str, list[EvidenceSignal]]] = {}
-        # repository full_name -> display name
-        display_names: dict[str, str] = {}
-        has_language_by_domain: dict[str, bool] = {}
-        has_topic_by_domain: dict[str, bool] = {}
-        keywords_by_domain: dict[str, set[str]] = {}
-
-        for repo in repositories:
-            classified = self._score_repository(repo)
-            if not classified.domains:
-                continue
-            for domain, intensity in classified.domains.items():
-                if intensity <= _MIN_INTENSITY:
-                    continue
-                raw[domain] = raw.get(domain, 0.0) + intensity
-                signals = classified.signals.get(domain, [])
-                if signals:
-                    repos_by_domain.setdefault(domain, {})[repo.full_name] = signals
-                    display_names[repo.full_name] = repo.name
-                    for s in signals:
-                        if s.type == "language":
-                            has_language_by_domain[domain] = True
-                        elif s.type == "topic":
-                            has_topic_by_domain[domain] = True
-                        elif s.type == "keyword":
-                            keywords_by_domain.setdefault(domain, set()).add(s.value)
-
         domain_intelligences: list[DomainIntelligence] = []
-        for domain, intensity in raw.items():
-            if intensity <= _MIN_INTENSITY:
-                continue
-            has_lang = has_language_by_domain.get(domain, False)
-            has_top = has_topic_by_domain.get(domain, False)
-            kw_count = len(keywords_by_domain.get(domain, set()))
-
-            # Enforce minimum-evidence rule
-            if not self._passes_minimum_evidence(
-                has_language=has_lang,
-                has_topic=has_top,
-                keyword_count=kw_count,
-                raw_intensity=intensity,
-            ):
-                continue
-
-            repo_dict = repos_by_domain.get(domain, {})
-            repo_count = len(repo_dict)
-            if repo_count == 0:
-                continue
-
-            score = min(1.0, round(intensity / _SCORE_SCALE, 2))
-            strength = self._strength_for(score=score, repository_count=repo_count)
-            display_name = DOMAIN_DISPLAY_NAMES.get(domain, domain.title())
-
-            repo_evidences: list[RepositoryEvidence] = []
-            for full_name in sorted(repo_dict.keys()):
-                repo_signals = repo_dict[full_name]
-                unique_signals = {
-                    (s.type, s.value): s for s in repo_signals
-                }.values()
-                type_order = {"language": 0, "topic": 1, "keyword": 2}
-                sorted_signals = sorted(
-                    unique_signals,
-                    key=lambda s: (type_order.get(s.type, 99), s.value),
+        evidence = self._domain_evidence(repositories, self._enough_evidence)
+        for domain, found in evidence.items():
+            signals = [
+                (repo, classified.signals.get(domain, []))
+                for repo, classified, _ in found.repositories
+            ]
+            score = min(1.0, round(found.raw / _SCORE_SCALE, 2))
+            type_order = {"language": 0, "topic": 1, "keyword": 2}
+            repo_evidences = [
+                RepositoryEvidence(
+                    full_name=repo.full_name,
+                    name=repo.name,
+                    evidence=sorted(
+                        {(s.type, s.value): s for s in repo_signals}.values(),
+                        key=lambda s: (type_order.get(s.type, 99), s.value),
+                    ),
                 )
-                repo_evidences.append(
-                    RepositoryEvidence(
-                        full_name=full_name,
-                        name=display_names[full_name],
-                        evidence=sorted_signals,
-                    )
+                for repo, repo_signals in sorted(
+                    signals, key=lambda pair: pair[0].full_name
                 )
-
+            ]
             domain_intelligences.append(
                 DomainIntelligence(
-                    name=display_name,
-                    strength=strength,
+                    name=DOMAIN_DISPLAY_NAMES.get(domain, domain.title()),
+                    strength=(
+                        self._strength_for(
+                            score=score, repository_count=len(repo_evidences)
+                        )
+                        if found.demonstrated
+                        else STRENGTH_INFERRED
+                    ),
                     score=score,
-                    repository_count=repo_count,
+                    repository_count=len(repo_evidences),
                     repositories=repo_evidences,
                 )
             )
 
         domain_intelligences.sort(
-            key=lambda d: (-d.score, -d.repository_count, d.name)
+            key=lambda d: (
+                d.strength == STRENGTH_INFERRED,
+                -d.score,
+                -d.repository_count,
+                d.name,
+            )
         )
         return DeveloperIntelligence(domains=domain_intelligences)
 
@@ -456,57 +497,39 @@ class KeywordDomainInference:
         *,
         repositories: Iterable[RepositoryDomainEvidence] = (),
     ) -> list[DeveloperDomainResult]:
-        raw: dict[str, float] = {}
-        repos_by_domain: dict[str, set[str]] = {}
-        languages_by_domain: dict[str, set[str]] = {}
-        keywords_by_domain: dict[str, set[str]] = {}
-        activity_by_domain: set[str] = set()
-        events_by_domain: dict[str, int] = {}
-
-        for repo in repositories:
-            classified = self._score_repository(repo)
-            if not classified.domains:
-                continue
-            for domain, intensity in classified.domains.items():
-                raw[domain] = raw.get(domain, 0.0) + intensity
-                repos_by_domain.setdefault(domain, set()).add(repo.full_name)
-                languages_by_domain.setdefault(domain, set()).update(
-                    classified.languages.get(domain, [])
-                )
-                keywords_by_domain.setdefault(domain, set()).update(
-                    classified.keywords.get(domain, [])
-                )
-                if classified.has_activity:
-                    activity_by_domain.add(domain)
-                    events_by_domain[domain] = (
-                        events_by_domain.get(domain, 0) + repo.event_count
-                    )
-
         results: list[DeveloperDomainResult] = []
-        for domain, intensity in raw.items():
-            if intensity <= _MIN_INTENSITY:
-                continue
-            repos = sorted(repos_by_domain[domain])
-            score = min(1.0, intensity / _SCORE_SCALE)
-            confidence = self._confidence_for(
-                raw=intensity,
-                repository_count=len(repos),
-                has_language=bool(languages_by_domain.get(domain)),
-                has_keyword=bool(keywords_by_domain.get(domain)),
-                has_activity=domain in activity_by_domain,
+        for domain, found in self._domain_evidence(repositories).items():
+            repos = sorted(repo.full_name for repo, *_ in found.repositories)
+            languages: set[str] = set()
+            keywords: set[str] = set()
+            events = 0
+            for repo, classified, _ in found.repositories:
+                languages.update(classified.languages.get(domain, []))
+                keywords.update(classified.keywords.get(domain, []))
+                events += repo.event_count
+            confidence = (
+                self._confidence_for(
+                    raw=found.raw,
+                    repository_count=len(repos),
+                    has_language=bool(languages),
+                    has_keyword=bool(keywords),
+                    has_activity=events > 0,
+                )
+                if found.demonstrated
+                else "low"
             )
             results.append(
                 DeveloperDomainResult(
                     domain=domain,
-                    score=round(score, 3),
+                    score=round(min(1.0, found.raw / _SCORE_SCALE), 3),
                     confidence=confidence,
                     evidence=self._evidence_for(
                         domain,
-                        languages=languages_by_domain.get(domain, set()),
-                        keywords=keywords_by_domain.get(domain, set()),
+                        languages=languages,
+                        keywords=keywords,
                         repos=repos,
-                        events=events_by_domain.get(domain, 0),
-                        has_activity=domain in activity_by_domain,
+                        events=events,
+                        has_activity=events > 0,
                     ),
                     repository_count=len(repos),
                 )
@@ -516,6 +539,77 @@ class KeywordDomainInference:
         return results
 
     # -- internals -----------------------------------------------------------
+
+    def _domain_evidence(
+        self,
+        repositories: Iterable[RepositoryDomainEvidence],
+        accept: Callable[[str, _DomainEvidence], bool] = lambda domain, found: True,
+    ) -> dict[str, _DomainEvidence]:
+        """Per domain, the projects that demonstrate it, else that suggest it.
+
+        Evidence that ``accept`` refuses is not used: too little demonstrated
+        evidence leaves the domain inferred. Copies of one project count once,
+        by the copy that says most.
+        """
+        # (demonstrated, domain) -> project -> (repository, classified, intensity)
+        found: dict[tuple[bool, str], dict[str, tuple]] = {}
+        for repo in sorted(repositories, key=lambda r: r.full_name):
+            classified = self._score_repository(repo)
+            project = repo.history_id or repo.full_name
+            for domain, suggested in classified.domains.items():
+                shown = self._demonstrated_intensity(repo, classified, domain)
+                for demonstrated, intensity in ((True, shown), (False, suggested)):
+                    if intensity <= _MIN_INTENSITY:
+                        continue
+                    projects = found.setdefault((demonstrated, domain), {})
+                    if project not in projects or intensity > projects[project][2]:
+                        projects[project] = (repo, classified, intensity)
+        result: dict[str, _DomainEvidence] = {}
+        for demonstrated, domain in sorted(found, reverse=True):
+            evidence = _DomainEvidence(
+                demonstrated, list(found[demonstrated, domain].values())
+            )
+            if domain not in result and accept(domain, evidence):
+                result[domain] = evidence
+        return result
+
+    def _enough_evidence(self, domain: str, found: _DomainEvidence) -> bool:
+        signals = [
+            signal
+            for _, classified, _ in found.repositories
+            for signal in classified.signals.get(domain, [])
+        ]
+        types = {signal.type for signal in signals}
+        return self._passes_minimum_evidence(
+            has_language="language" in types,
+            has_topic="topic" in types,
+            keyword_count=len({s.value for s in signals if s.type == "keyword"}),
+            raw_intensity=sum(intensity for *_, intensity in found.repositories),
+        )
+
+    def _demonstrated_intensity(
+        self,
+        repo: RepositoryDomainEvidence,
+        classified: _RepoDomainEvidence,
+        domain: str,
+    ) -> float:
+        """How much the developer's work here demonstrates ``domain`` (0: not)."""
+        if not repo.demonstrates:
+            return 0.0
+        language = classified.language_intensity.get(domain, 0.0)
+        named = classified.keyword_intensity.get(domain, 0.0)
+        if repo.is_fork and language <= _MIN_INTENSITY:
+            # The name and description are the upstream's words.
+            return 0.0
+        own = DOMAIN_LANGUAGES.get(domain, frozenset())
+        if not any(
+            lang.casefold() in own for lang in classified.languages.get(domain, [])
+        ):
+            language = min(language, named)
+        base = language + named
+        if base <= _MIN_INTENSITY:
+            return 0.0
+        return min(_REPO_CONTRIBUTION_CAP, base + _activity_intensity(repo))
 
     def _score_repository(
         self, repo: RepositoryDomainEvidence
@@ -527,6 +621,13 @@ class KeywordDomainInference:
 
         # 1. Language evidence (byte-share weighted, deterministic)
         shares = _language_shares(repo)
+        if repo.changed_languages:
+            # The rest of the repository is other people's work, or older.
+            shares = {
+                lang: share
+                for lang, share in shares.items()
+                if lang in repo.changed_languages
+            }
         for language, share in shares.items():
             if share <= 0:
                 continue
@@ -600,33 +701,28 @@ class KeywordDomainInference:
                             keywords_by_domain.setdefault(domain, []).append(term)
 
         # Combine language and capped keyword evidence
-        all_domains = set(domains.keys()) | set(keyword_weights.keys())
         final_domains: dict[str, float] = {}
+        keyword_intensity = {
+            domain: min(_KEYWORD_CONTRIBUTION_CAP, weight)
+            for domain, weight in keyword_weights.items()
+        }
 
-        for domain in all_domains:
-            lang_contrib = domains.get(domain, 0.0)
-            kw_contrib = min(
-                _KEYWORD_CONTRIBUTION_CAP, keyword_weights.get(domain, 0.0)
+        for domain in domains.keys() | keyword_intensity.keys():
+            base_intensity = domains.get(domain, 0.0) + keyword_intensity.get(
+                domain, 0.0
             )
-            base_intensity = lang_contrib + kw_contrib
-
             # Activity only amplifies existing evidence
-            if base_intensity > 0 and repo.event_count > 0:
-                activity = _ACTIVITY_WORK * min(
-                    1.0, repo.event_count / _ACTIVITY_EVENT_SCALE
-                )
-                total = min(_REPO_CONTRIBUTION_CAP, base_intensity + activity)
-            else:
-                total = min(_REPO_CONTRIBUTION_CAP, base_intensity)
-
-            final_domains[domain] = total
+            if base_intensity > 0:
+                base_intensity += _activity_intensity(repo)
+            final_domains[domain] = min(_REPO_CONTRIBUTION_CAP, base_intensity)
 
         return _RepoDomainEvidence(
             domains=final_domains,
             languages=languages_by_domain,
             keywords=keywords_by_domain,
             signals=signals_by_domain,
-            has_activity=repo.event_count > 0,
+            language_intensity=domains,
+            keyword_intensity=keyword_intensity,
         )
 
     def _passes_minimum_evidence(
@@ -734,6 +830,10 @@ class IntelligenceService:
         self, repositories: Iterable[RepositoryDomainEvidence]
     ) -> DeveloperIntelligence:
         return self._inference.infer_developer_intelligence(repositories=repositories)
+
+
+def _activity_intensity(repo: RepositoryDomainEvidence) -> float:
+    return _ACTIVITY_WORK * min(1.0, repo.event_count / _ACTIVITY_EVENT_SCALE)
 
 
 def _language_shares(repo: RepositoryDomainEvidence) -> dict[str, float]:

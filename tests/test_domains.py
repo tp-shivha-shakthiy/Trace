@@ -1,11 +1,13 @@
 """Tests for the deterministic domain inference baseline."""
 
+import pytest
 from app.services.domains import (
     KeywordDomainInference,
     RepositoryDomainEvidence,
     _language_domains,
     aggregate_repository_domains,
 )
+from app.services.profiles import _shared_histories
 
 
 def test_language_domains_exact_match():
@@ -113,7 +115,9 @@ def evidence(
     topics=None,
     description=None,
     event_count=0,
+    **work,
 ):
+    """One repository. Events in these tests are the developer's own pushes."""
     return RepositoryDomainEvidence(
         full_name=full_name,
         name=full_name.split("/")[-1],
@@ -122,6 +126,7 @@ def evidence(
         languages=languages or {},
         topics=topics or [],
         event_count=event_count,
+        **{"contributed": event_count > 0, **work},
     )
 
 
@@ -224,7 +229,7 @@ def test_sparse_repository_metadata_stays_low_confidence():
     backend = results.get("backend")
     assert backend is not None
     assert backend.confidence == "low"
-    assert backend.score <= 0.5
+    assert backend.score == 0
     assert backend.repository_count == 1
 
 
@@ -287,7 +292,7 @@ def test_weak_single_signal_never_high_confidence():
 
     ml = results["ml"]
     assert ml.confidence == "low"
-    assert ml.score < 0.5
+    assert ml.score == 0
     assert ml.repository_count == 1
 
 
@@ -328,7 +333,8 @@ def test_all_scores_are_bounded_and_nonnegative():
     results = INFERENCE.infer_developer_domains(repositories=repos)
     assert results
     for result in results:
-        assert 0 < result.score <= 1.0
+        # "data" is only the R language of dev/b and a topic there: shown too.
+        assert 0 <= result.score <= 1.0
         assert result.confidence in {"high", "medium", "low"}
         assert result.repository_count >= 1
         assert result.evidence
@@ -542,7 +548,7 @@ def test_weak_evidence_does_not_create_strong_classification():
             languages={},
             topics=["vue"],
             description=None,
-            event_count=0,
+            event_count=1,
         )
     ]
     intel = INFERENCE.infer_developer_intelligence(repositories=repos)
@@ -599,3 +605,207 @@ def test_same_named_repositories_are_grouped_by_full_name():
     # Serialized form carries the identity too.
     serialized = backend.to_dict()["repositories"]
     assert {r["full_name"] for r in serialized} == {"alice/api", "bob/api"}
+
+
+# ---------------------------------------------------------------------------
+# M2.7: demonstrated by the developer's own work, or only inferred
+# ---------------------------------------------------------------------------
+
+
+def _domains(*repos):
+    intel = INFERENCE.infer_developer_intelligence(repositories=repos)
+    return {d.name: d for d in intel.domains}
+
+
+def _strengths(*repos):
+    return {name: d.strength for name, d in _domains(*repos).items()}
+
+
+def _project(full_name, **kw):
+    """An API project the developer works on: demonstrates Backend."""
+    values = {
+        "languages": {"Python": 5000},
+        "topics": ["fastapi", "backend"],
+        "event_count": 50,
+    }
+    return evidence(full_name, **{**values, **kw})
+
+
+@pytest.mark.parametrize(
+    "language", ["Python", "Go", "Java", "SQL", "R", "Jupyter Notebook", "Scala"]
+)
+def test_a_general_purpose_language_alone_demonstrates_nothing(language):
+    repos = [
+        evidence(f"dev/r{i}", languages={language: 9000}, event_count=100)
+        for i in range(6)
+    ]
+    domains = _domains(*repos)
+    assert domains
+    assert {d.strength for d in domains.values()} == {"inferred"}
+    assert {d.score for d in domains.values()} == {0}
+    legacy = INFERENCE.infer_developer_domains(repositories=repos)
+    assert {(r.confidence, r.score) for r in legacy} == {("low", 0)}
+
+
+def test_one_keyword_does_not_unlock_a_whole_language():
+    # "pipeline" in a description: a hint, so Python adds no more than it does.
+    repo = evidence(
+        "dev/video-model",
+        languages={"Python": 9000},
+        description="Reproducible video pipeline",
+        contributed=True,
+    )
+    domains = _domains(repo)
+    assert domains["Data"].strength == "emerging"
+    assert domains["Data"].score == 0.13  # (0.20 + 0.20) / 3
+    assert domains["Backend"].strength == "inferred"
+
+
+def test_a_language_written_for_a_domain_supports_it():
+    repos = [
+        evidence(
+            f"dev/s{i}", languages={"JavaScript": 8000, "CSS": 2000}, event_count=9
+        )
+        for i in range(3)
+    ]
+    assert _strengths(*repos) == {"Frontend": "strong"}
+    # JavaScript by itself may as well be a server.
+    repos = [
+        evidence(f"dev/j{i}", languages={"JavaScript": 8000}, event_count=9)
+        for i in range(3)
+    ]
+    assert _strengths(*repos) == {"Frontend": "inferred"}
+
+
+def test_metadata_without_a_recorded_contribution_is_only_inferred():
+    repos = [_project(f"dev/api{i}", event_count=0) for i in range(4)]
+    backend = _domains(*repos)["Backend"]
+    assert (backend.strength, backend.score) == ("inferred", 0)
+    assert backend.repository_count == 4  # still explained, by repository
+
+
+def test_an_evidence_backed_domain_keeps_its_strength():
+    backend = _domains(_project("dev/a"), _project("dev/b"))["Backend"]
+    assert (backend.strength, backend.repository_count) == ("strong", 2)
+
+
+def test_inferred_repositories_do_not_support_a_demonstrated_domain():
+    alone = _domains(_project("dev/a"))["Backend"]
+    others = [
+        _project("dev/b", event_count=0),
+        evidence("dev/c", languages={"Python": 9000}, event_count=99),
+    ]
+    backend = _domains(_project("dev/a"), *others)["Backend"]
+    assert backend == alone
+    assert [r.full_name for r in backend.repositories] == ["dev/a"]
+
+
+FORK = {"is_fork": True, "description": "A fast backend API framework"}
+
+
+def test_an_untouched_fork_demonstrates_nothing():
+    forks = [_project(f"dev/fork{i}", event_count=0, **FORK) for i in range(4)]
+    assert _strengths(*forks)["Backend"] == "inferred"
+    before = _domains(_project("dev/a"))["Backend"]
+    assert _domains(_project("dev/a"), *forks)["Backend"] == before
+
+
+def test_events_in_a_fork_do_not_prove_own_work():
+    # A push may only have brought the fork up to date.
+    assert _strengths(_project("dev/fork", **FORK))["Backend"] == "inferred"
+
+
+@pytest.mark.parametrize(
+    ("files", "commits", "expected"),
+    [(3, 2, "moderate"), (2, 2, "inferred"), (3, 1, "inferred"), (0, 9, "inferred")],
+)
+def test_a_fork_counts_once_it_holds_original_work(files, commits, expected):
+    fork = _project(
+        "dev/fork",
+        contributed=True,
+        own_commits=commits,
+        own_code_files=files,
+        changed_languages=frozenset({"Python"}),
+        **FORK,
+    )
+    assert _strengths(fork)["Backend"] == expected
+
+
+def test_an_upstream_description_does_not_describe_the_developers_work():
+    # A fork of a Flask application in which the developer changed the UI.
+    work = {
+        "languages": {"Python": 6000, "JavaScript": 3000, "CSS": 1000},
+        "own_commits": 14,
+        "own_code_files": 38,
+        "changed_languages": frozenset({"JavaScript", "CSS"}),
+        "contributed": True,
+    }
+    text = {"topics": [], "description": "React UI with a Flask backend"}
+    strengths = _strengths(_project("dev/fork", is_fork=True, **text, **work))
+    assert strengths == {"Frontend": "emerging", "Backend": "inferred"}
+
+
+def test_too_little_demonstrated_evidence_leaves_the_domain_inferred():
+    # One keyword is below the minimum, and must not hide what is inferred.
+    repos = [
+        evidence("dev/net", description="A PyTorch model", contributed=True),
+        evidence("dev/study", languages={"Jupyter Notebook": 9000}, event_count=5),
+    ]
+    ml = _domains(*repos)["ML"]
+    assert (ml.strength, ml.score, ml.repository_count) == ("inferred", 0, 2)
+
+
+def test_only_languages_the_developer_changed_count():
+    # A shared project: others wrote the Python backend, the developer the UI.
+    repo = evidence(
+        "dev/shared",
+        languages={"Python": 6000, "JavaScript": 3000, "CSS": 1000},
+        event_count=50,
+        own_commits=20,
+        own_code_files=30,
+        changed_languages=frozenset({"JavaScript", "CSS"}),
+    )
+    assert _strengths(repo) == {"Frontend": "emerging"}
+
+
+def test_changing_no_code_file_demonstrates_nothing():
+    repo = _project(
+        "dev/api", own_commits=5, own_code_files=0, changed_languages=frozenset()
+    )
+    assert _strengths(repo)["Backend"] == "inferred"
+
+
+def test_copies_of_one_project_count_once():
+    alone = _domains(_project("dev/a", history_id="h"))["Backend"]
+    copies = [
+        _project("dev/a", history_id="h"),
+        _project("dev/a-copy", history_id="h"),
+        _project("dev/a-again", history_id="h", topics=["api"]),
+    ]
+    for ordered in (copies, copies[::-1]):
+        backend = _domains(*ordered)["Backend"]
+        assert backend == alone
+    separate = _domains(copies[0], _project("dev/b"))["Backend"]
+    assert (separate.strength, separate.repository_count) == ("strong", 2)
+    legacy = INFERENCE.infer_developer_domains(repositories=copies)
+    assert {r.repository_count for r in legacy if r.domain == "backend"} == {1}
+
+
+def test_inferred_domains_are_listed_last():
+    domains = INFERENCE.infer_developer_intelligence(
+        repositories=[
+            evidence("dev/a", topics=["vue"], event_count=1),
+            *[evidence(f"dev/p{i}", languages={"Python": 9}) for i in range(5)],
+        ]
+    ).domains
+    assert [d.strength for d in domains] == ["emerging", "inferred", "inferred"]
+
+
+def test_copies_are_found_from_shared_commits():
+    shas = {n: {f"{n}{i}" for i in range(10)} for n in "ab"}
+    # 2 holds all of 1 and more; 4 shares one commit with 3.
+    commits = {1: 10, 2: 40, 3: 10, 4: 10}
+    shared = {1: shas["a"], 2: shas["a"], 3: {"b0"}, 4: {"b0"}}
+    groups = _shared_histories(commits, shared)
+    assert groups[1] == groups[2]
+    assert len({groups[2], groups[3], groups[4]}) == 3

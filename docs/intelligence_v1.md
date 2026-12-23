@@ -49,10 +49,21 @@ Inference replaces binary classification with deterministic, reproducible, and b
 
 ---
 
+### Demonstrated or Inferred (M2.7)
+Metadata says what a repository is about, not what the developer did there. The weights above score a repository; a developer is credited only with what their own recorded work demonstrates:
+* **Contribution**: the repository needs a push, pull request or stored commit of the developer's own. A fork needs at least 3 changed code files in at least 2 own (non-merge) commits, and its keywords (the upstream's words) count only beside a changed language of the same domain.
+* **Language**: a general-purpose language counts at most as much as the topic and keyword weight for the same domain, so alone it demonstrates nothing. It counts in full beside a language written for the domain (HTML, CSS, Vue, Svelte; Swift, Objective-C; Dockerfile).
+* **Changed files**: when they are stored (deep sync), only the languages the developer changed count.
+* **Copies**: repositories sharing at least half of the smaller one's own commits are one project; the copy with the most evidence counts.
+
+Everything else is **inferred**: listed with its repositories, but not scored.
+
+---
+
 ## 4. Aggregation Approach
 
 TRACE aggregates repository-level evidence into developer-level intelligence:
-1. For each domain, identify all contributing repositories where evidence intensity > 0.
+1. For each domain, identify all projects whose demonstrated intensity > 0.
 2. Sum the raw intensities of all contributing repositories: `raw_intensity = sum(repo_intensity)`.
 3. Normalize the raw intensity into a bounded developer evidence score:
    $$\text{score} = \min\left(1.0, \text{round}\left(\frac{\text{raw\_intensity}}{3.0}, 2\right)\right)$$
@@ -68,6 +79,7 @@ Developer evidence scores map deterministically to three human-readable strength
 * **`strong`**: `score >= 0.70` with evidence corroborated across `repository_count >= 2` (or `score >= 0.85` for overwhelming evidence).
 * **`moderate`**: `score >= 0.40`.
 * **`emerging`**: `score < 0.40` (and satisfies the minimum-evidence rule).
+* **`inferred`**: suggested by repository metadata only; `score` is `0`.
 
 > [!NOTE]
 > TRACE strictly avoids speculative employment claims such as "expert", "senior", "professional", or "master". Strength reflects the depth and breath of observable GitHub evidence, not career seniority.
