@@ -29,7 +29,7 @@ async def _developer(session, username="mona", github_id=1):
 
 
 async def _repo(session, dev_id, name, *, commits=(), event=None, **values):
-    """``commits`` holds (sha, author id, parent count, changed paths)."""
+    """``commits`` holds (hex sha prefix, author id, parent count, changed paths)."""
     repo = Repository(
         developer_id=dev_id,
         owner_id=dev_id,
@@ -106,6 +106,7 @@ def _changed(*paths, status="modified"):
 async def test_own_work_counts_own_non_merge_commits_and_their_files(session_factory):
     async with session_factory() as session, session.begin():
         dev = await _developer(session)
+        other = await _developer(session, "other", 2)
         repo = await _repo(
             session,
             dev,
@@ -115,11 +116,11 @@ async def test_own_work_counts_own_non_merge_commits_and_their_files(session_fac
                 ("a2", dev, 1, _changed("src/main.py", "src/.env", "web/App.TSX")),
                 ("a3", dev, 1, _changed("old.go", status="removed")),
                 ("a4", dev, 2, _changed("merged.rs")),
-                ("a5", None, 1, _changed("theirs.java")),
+                ("a5", other, 1, _changed("theirs.java")),
             ],
         )
     async with session_factory() as session:
-        developer = await session.scalar(select(Developer))
+        developer = await session.scalar(select(Developer).where(Developer.id == dev))
         work = await profiles._own_work(session, developer, dev)
         assert await profiles._own_work(session, developer, None) == {}
     assert work == {
@@ -161,7 +162,7 @@ async def test_forks_and_copies_in_a_stored_profile(session_factory):
             dev,
             "real-work",
             is_fork=True,
-            commits=[own(dev, "w1", "a.py", "b.py"), own(dev, "w2", "c.py")],
+            commits=[own(dev, "d1", "a.py", "b.py"), own(dev, "d2", "c.py")],
         )
     backend = (await _domains(session_factory))["Backend"]
     assert backend["strength"] != "inferred"
@@ -174,6 +175,8 @@ async def test_forks_and_copies_in_a_stored_profile(session_factory):
 async def test_a_stored_profile_without_own_work_is_only_inferred(session_factory):
     async with session_factory() as session, session.begin():
         dev = await _developer(session)
-        await _repo(session, dev, "theirs", commits=[("x", None, 1, _changed("a.py"))])
+        other = await _developer(session, "other", 2)
+        theirs = [("e1", other, 1, _changed("a.py"))]
+        await _repo(session, dev, "theirs", commits=theirs)
     domains = await _domains(session_factory)
     assert {(d["strength"], d["score"]) for d in domains.values()} == {("inferred", 0)}
