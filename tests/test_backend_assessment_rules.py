@@ -1345,8 +1345,9 @@ def test_technology_index_keeps_catalogue_order_between_names_and_prefixes():
             assert index.match("go", name) is scan_catalogue(catalogue, "go", name)
 
 
-def test_assessment_is_identical_with_and_without_the_index(monkeypatch):
-    from app.services import backend_assessment as module
+def test_assessment_is_identical_with_and_without_the_index():
+    from app.services.assessment.engine import assess_domain
+    from app.services.backend_assessment import BACKEND, TECHNOLOGIES
 
     inputs = merge_inputs(
         fastapi_repo(1, 1, ["app/api/a.py", "app/api/b.py", "tests/test_a.py"]),
@@ -1356,13 +1357,17 @@ def test_assessment_is_identical_with_and_without_the_index(monkeypatch):
             repo=2,
         ),
     )
-    indexed = assess(inputs)
-    monkeypatch.setattr(
-        module,
-        "match_technology",
-        lambda e, n: scan_catalogue(module.TECHNOLOGIES, e, n),
-    )
-    assert assess(inputs) == indexed
+    scanned = []
+
+    def scan(ecosystem, name):
+        scanned.append(name)
+        return scan_catalogue(TECHNOLOGIES, ecosystem, name)
+
+    assert BACKEND.match_technology is match_technology
+    by_scan = assess_domain(inputs, replace(BACKEND, match_technology=scan))
+    assert by_scan == assess(inputs)
+    # The engine did ask the scan, so the two results are independent.
+    assert {"@nestjs/core", "left-pad"} <= set(scanned)
 
 
 def test_lookups_leave_nothing_behind():
