@@ -1,0 +1,57 @@
+id,search_group,search_query,repository,commit,label_modelling,label_training,label_evaluation,label_data_preparation,label_inference,result_modelling,result_training,result_evaluation,result_data_preparation,result_inference
+0,ml,pytorch training,primorLee/solved-jepa-robotics,30bd27373eab9c6d3617642316d3daea8bcd7ede,yes,yes,yes,yes,no,insufficient,limited,insufficient,insufficient,insufficient
+1,ml,pytorch training,kopigopi/Sumitsugi,6651c76ca6d4e0c1531aa56b0b133f05e2124f19,no,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+2,ml,pytorch training,virabot-programming/HydraAI,083af7be948d9c3be2ddfc3feec6f2ebcbd61f33,yes,yes,yes,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+3,ml,pytorch training,AlexanderNyr/AuraLite-AI,c11aacaa95cfe194539438b7bdc6183e85710049,yes,yes,yes,yes,yes,limited,limited,insufficient,insufficient,insufficient
+4,ml,pytorch training,JXW666NB/TGAI-ORV,5848d078eac3f36128f7b6e8cad8e1d8e0d37b09,no,yes,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+5,ml,pytorch training,hridoyishere/building-LLM-from-scratch,ac9f6c0e23601b12140e7bb4b163841294f20bbb,no,no,no,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+6,ml,image classification,Raiyan007-gb/LTIC-Herb,587ff15b724af6ee7f3494f242675ea780419842,yes,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+7,ml,image classification,workforakng/Efficient-Knowledge-Distillation-for-Lightweight-Image-Classification,76e4911df2643c3dd182cf59a32a8df0e59af90f,yes,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+8,ml,image classification,H0NEYP0T-466/MRI-BrainTumorClassification-DL,6ae519729117f6e2238111182a2eaf0513fceaf2,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+9,ml,image classification,Saad86-stack/Built-an-image-classification-project-using-python-and-TensorFlow,45ed80bd29fa3671379aa83e33fcdc5808b6c36c,yes,yes,no,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+10,ml,image classification,yongkyung-oh/TSSI,a9c43bb24f904c8beafd23f6308543df2b0da81b,yes,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+11,ml,image classification,i-anasop/mu,dadef1cee754f670fd404f9a0111235f50fd1402,yes,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+12,ordinary,django app,basb7/flagward,0430fe9c67c01afbc80b3f4cf1363e17d3c79682,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+13,ordinary,django app,Dreamerol/BOOK-CATALOG-APP-DJANGO,38f2f88494300d917702f4b5247de3d726739a0d,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+14,ordinary,django app,AGLamake/Lamnezia,0f43e5f5398b6285ab6a3665af03156c50c66de1,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+15,ordinary,flask api,gsegatori/vaillant-smart-server,63d308de655c691902251440fdf643163cb9dda0,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+16,ordinary,flask api,maile456/chatgpt-session-fetcher,e8eff4e438e31b55a9ecb4a2d4fce09ef6baff9a,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+17,ordinary,flask api,ViniciuscLemos/price-watch-n8n,b4a261346bcee850d3af3eb0cab5a1e52c032ba4,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+18,ordinary,python cli tool,hamza-abdelmoumene/lyrics-tool,5c16a47cc7b72be14ed3aa83e0c56ea5c3a9ddd1,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+19,ordinary,python cli tool,Chu4hel/chutils,1cd33a6fb3a7dfd1daf21b457f8a1954a4fade80,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+20,ordinary,python cli tool,Brooth-C/blaze,619d41a948e99c660907ab0d2b7f9955926da90c,yes,no,no,no,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+21,likely_false_positive,train timetable railway,billy1125/TRA-Stringline,0e05d57be495f6969dcad11e311d9f4cab919481,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+22,ml,transformers fine-tuning,ChandlerIdeaCreator/bert_sentiment_classifier,567814813ad6674253cbbb2cc7550ce310866d1e,no,yes,yes,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+23,ml,transformers fine-tuning,P-mohith230/LexHelix,0614965793b00999540507383a2ce4b9bdb871a0,no,yes,unclear,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+24,ml,transformers fine-tuning,JuiceB0xC0de/deep-chaos-scheduler,3756ab47106cf8237cba9ac9470b6868b886440d,unclear,yes,yes,unclear,no,insufficient,limited,insufficient,insufficient,insufficient
+25,ml,transformers fine-tuning,FredyRivera-dev/claude_converter,3185717b0519fd69191fcb90f68e4c0a7a2f03f1,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+26,ml,transformers fine-tuning,muhammad-fiaz/finetune-web-ui,47c9a0b21ebe8f545db1885634488daa1428b1a3,no,yes,no,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+27,ml,transformers fine-tuning,codebygent/deep-dive-into-llm,c53aa6a951964efde1b93e31e724cab56f5e4d0d,unclear,yes,yes,yes,unclear,insufficient,limited,limited,limited,insufficient
+28,ordinary,django app,smtchahal/url-shortener,62a4f307a4c877d3b14c6e4d3924ef8f8ce75a6c,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+29,ordinary,django app,LiinaSuoniemi/companion_os,8b2e2b0168e1e3dede83a0a7a6676e15b4f28d4e,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+30,ordinary,django app,WinterSnowfall/tracestats,34fb42029366a6e85bb1b97ff1e8be66526ec285,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+31,ordinary,flask api,james-stevens/json-doh-proxy,ffc833a2b1497f517e639ce1ee7f43f4577eae65,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+32,ordinary,flask api,CoreyLeath-code/AI-Vehicle-Safety-Classifier,73e20b5ade4152f0efaf1d96bfc1ce68ed435dfe,yes,yes,yes,yes,yes,limited,limited,limited,insufficient,insufficient
+33,ordinary,flask api,rdxhemadri/Fake-News-Detection-System,435e62521c2f1d7984f6876aae9ca7890fe03016,no,yes,yes,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+34,likely_false_positive,dataset download tool,CarinaSchoppe/PRISMA-Literature-Review-Pipeline-Automation-Tool,3a31156c6c838fbd39daeffe3fc02ee7435c11b9,no,no,no,no,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+35,likely_false_positive,dataset download tool,heatingma/VidFetch,a9e7f01138b47a37c724497bdf4bf0c7738d5ebc,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+36,likely_false_positive,dataset download tool,sha2nkt/moyo_toolkit,2f1342e067ed2a9868ed6ea36f21e138c26c48d5,unclear,unclear,unclear,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+37,likely_false_positive,dataset download tool,ShyAd1/Fast-Sea-Thru,7e125678e856a0c586e77fd99bd87899b03ac1be,no,no,no,no,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+38,ml,scikit-learn prediction,Xtalber/house-price-prediction-ml,02b258efef5805fe9383c8ee19ab1fedb22e4e16,no,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+39,ml,scikit-learn prediction,Harshali2628/Customer-Churn-Prediction,4a37bdba1101ba9e0b02d254a77226740b24a989,no,yes,yes,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+40,ml,scikit-learn prediction,Monam1083/AI-Blood-Pressure-Prediction-System,19be9b3b1383dd53e664e4abd90d8d1a0ee1e7d0,no,yes,yes,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+41,ml,scikit-learn prediction,Looka-info/Customer-churn-prediction,beff942de2cbb16a0054ee8641a932758891dfa9,no,yes,yes,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+42,ml,scikit-learn prediction,TemiKayode/football_pro,5a3a68ed47b5bea759a30c97966640efb213735a,no,yes,yes,unclear,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+43,ml,scikit-learn prediction,Yassine-Benchekroun/ClassiBench-ML-Comparison,977f4572464041afda3811e6bb77023c1d967bd6,no,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+44,ml,scikit-learn prediction,aasimansari1/Stock-Price-Prediction,a406c1bd99ac3f1a84cf9eb37fa6d60b516ea981,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+45,likely_false_positive,fastapi torch,duggal1/aura,134a34b19f71358f6815b68862551fa378fba7a7,no,no,no,no,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+46,likely_false_positive,fastapi torch,DJLougen/bptorch,5cd2d5f0720f3d2608bf70eb5357480a4e0f8fb3,yes,yes,yes,yes,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+47,likely_false_positive,fastapi torch,PRITHIVSAKTHIUR/harm_bench,e7312fe4b93dcdf0a7149982c8eafbf2ae7a8d88,no,no,yes,no,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+48,likely_false_positive,fastapi torch,pejmanS21/FastAPI-Train-PyTorch,15c5fd52561a197a0c5338e42cd8d8eec2ef971a,yes,yes,yes,yes,no,insufficient,insufficient,insufficient,insufficient,insufficient
+49,likely_false_positive,fastapi torch,samestrin/llm-services-api,47378686f7045756493d9923b3d9e9f4b1b8adb5,no,no,no,no,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+50,likely_false_positive,fastapi torch,kulkarnishub377/Vechile_forensic_match_RAC,c2a6f3e3e7def15dd525c24c5f47dd5c583cb048,yes,no,no,no,yes,insufficient,insufficient,insufficient,insufficient,insufficient
+51,likely_false_positive,railway train,eniehack/jr-freight-map,0c7f7351bbde1c574f71691c8d8ffcc9ef5725cc,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+52,likely_false_positive,railway train,Ritesh-Mallick/Train-Reservation-System,f37793171a654a4bf10afa71c5cd9a8658798c85,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+53,likely_false_positive,railway train,k4mrul/train-search,0be900f99f846edc0425d4105a543de2bc8be3b9,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+54,likely_false_positive,railway train,rosedillon/rsp-fares-feed,632aceb94703135a7f7af1a6b8438b3a40e807d2,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
+55,likely_false_positive,railway train,thekrishnamsingh/Railway-Reservation-Django,05dea7f23f9a570adfdb90144ff89bd5364aeed9,no,no,no,no,no,insufficient,insufficient,insufficient,insufficient,insufficient
