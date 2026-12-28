@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -363,3 +364,15 @@ class BackendAssessmentResponse(BaseModel):
     unclassified_by_reason: dict[str, int]
     ownership: list[AssessmentOwnershipResponse]
     limitations: list[str]
+
+
+class MlAssessmentResponse(BackendAssessmentResponse):
+    """The experimental Applied ML assessment: the same shape, other signal keys.
+
+    modelling | training | evaluation | data_preparation | inference, beside
+    frameworks (ML libraries), pull_requests and ownership. Strength is at most
+    moderate; notebooks are listed in ``unclassified``. It describes metadata, not
+    verified work, and must not feed comparisons, rankings or aggregate summaries.
+    """
+
+    experimental: Literal[True] = True
