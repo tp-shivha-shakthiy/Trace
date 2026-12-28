@@ -1,0 +1,1309 @@
+{
+ "developer": "me",
+ "rules_version": "m2.6-backend-5",
+ "assessment_status": "assessed",
+ "provisional": false,
+ "sync": {
+  "state": "succeeded",
+  "job_id": "job",
+  "created_at": "2026-06-01T00:00:00Z",
+  "finished_at": "2026-06-01T00:00:00Z",
+  "deep_incomplete": false,
+  "paused_reason": null,
+  "provisional": false
+ },
+ "period": {
+  "start": "2026-06-01T00:00:00Z",
+  "end": "2026-06-25T00:00:00Z",
+  "history_days": 365
+ },
+ "coverage": [
+  {
+   "repository": "me/service",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/segmentation",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/captioner",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/pytorch-tutorial",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/no-manifest",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/railway",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/service-fork",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/segmentation-fork",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  }
+ ],
+ "signals": [
+  {
+   "key": "frameworks",
+   "title": "Backend frameworks and technologies",
+   "strength": null,
+   "level": null,
+   "summary": "corroborated usage: Alembic; in a manifest you edited: FastAPI, pytest, SQLAlchemy; observed only: Express, Flask, Prisma.",
+   "why": "Technologies come from dependencies declared in your repositories' current manifests. Each technology is labelled on its own: observed (declared only), in a manifest you edited (you changed the manifest that declares it, not necessarily this dependency), or corroborated usage (you authored a file that follows a convention specific to that technology, in the manifest's own scope). This signal has no overall level.",
+   "metrics": {
+    "technologies": 7,
+    "corroborated": 1,
+    "authored_manifest_change": 3,
+    "observed_only": 3
+   },
+   "period": {
+    "start": "2026-06-02T00:00:00Z",
+    "end": "2026-06-03T00:00:00Z"
+   },
+   "evidence_ids": [
+    "dep:1:10:pypi:alembic",
+    "dep:1:10:pypi:fastapi",
+    "dep:1:10:pypi:pytest",
+    "dep:1:10:pypi:sqlalchemy",
+    "dep:3:30:pypi:flask",
+    "dep:6:60:npm:express",
+    "dep:6:60:npm:prisma",
+    "dep:7:70:pypi:fastapi",
+    "file:1:252bc06763afb3b6c2a0802f7346700ab55f46f5:e4a1c49a69c3744ff200241dc9cd19cc",
+    "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b4ef698db8ca845e5845c4618278f29a"
+   ],
+   "evidence_total": 10,
+   "corroboration_ids": [],
+   "streams": [
+    "manifests",
+    "changed_files",
+    "commits"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Proficiency or depth with any technology.",
+    "Who added a dependency (manifest patches are not stored).",
+    "Whether a declared dependency is actually imported or used."
+   ]
+  },
+  {
+   "key": "api",
+   "title": "API implementation",
+   "strength": "moderate",
+   "level": null,
+   "summary": "6 distinct API-related path(s) changed in 6 of your commits across 4 repository(ies) (commits shared by forks counted once).",
+   "why": "Moderate: in one repository, 3+ distinct paths in a manifest scope that declares a matching dependency, contributed by 2+ different commits (each the first to touch at least one of them). The dependency supports classifying the paths; it does not show framework use. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 6,
+    "distinct_commits": 6,
+    "repositories": 4,
+    "dependency_supported_paths": 5,
+    "independent_moderate_repositories": 1
+   },
+   "period": {
+    "start": "2026-06-02T00:00:00Z",
+    "end": "2026-06-24T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:7:a46e558d11cb2400bab09c1ca969e615142ef3d6:ce429b89a752e48834311089492e53b8",
+    "file:6:c09bb890b096f7306f688cc6d1dad34e7e52a223:b91088afd1aa015924495c0e8bb23aa3",
+    "file:5:84896d3e067884621c0f54334b8d840949665844:265524153427c5c3f0dd9ae087f16a4b",
+    "file:1:b591abbba2f4de490ee0c8b9b34690f986a07db7:c6c7322bab41877059d85c2f155ca564",
+    "file:1:0e8c4304837e44c4e8d02820617bcbf7306458f7:01660612b75ac1e6bd2a47be92752d9d",
+    "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b0eafe947274d1253c0a6f754259776a",
+    "file:7:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b0eafe947274d1253c0a6f754259776a"
+   ],
+   "evidence_total": 7,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "API design quality, correctness or scale.",
+    "What the code does: file contents and patches are not stored; classification uses path conventions only.",
+    "Work outside the covered repositories, branches and period."
+   ]
+  },
+  {
+   "key": "persistence",
+   "title": "Database and persistence implementation",
+   "strength": "limited",
+   "level": null,
+   "summary": "2 distinct persistence-related path(s) changed in 2 of your commits across 1 repository(ies) (commits shared by forks counted once).",
+   "why": "Limited: at least one qualifying authored change, but not, in one repository, 3+ distinct paths supported by a matching dependency in their own manifest scope, contributed by 2+ different commits (a commit contributes a path when it is the first to touch it; editing a path again contributes nothing). Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 2,
+    "distinct_commits": 2,
+    "repositories": 1,
+    "dependency_supported_paths": 2,
+    "independent_moderate_repositories": 0
+   },
+   "period": {
+    "start": "2026-06-02T00:00:00Z",
+    "end": "2026-06-03T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:1:252bc06763afb3b6c2a0802f7346700ab55f46f5:e4a1c49a69c3744ff200241dc9cd19cc",
+    "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:413e9aa8961126d20e2d90befa13e0f1"
+   ],
+   "evidence_total": 2,
+   "corroboration_ids": [
+    "pr:1:1"
+   ],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Database design quality, data volume or query performance.",
+    "Which database is used in production.",
+    "What the code does: classification uses path conventions only."
+   ]
+  },
+  {
+   "key": "testing",
+   "title": "Backend testing",
+   "strength": "limited",
+   "level": null,
+   "summary": "1 distinct backend test path(s) changed in 1 of your commits across 1 repository(ies) (commits shared by forks counted once).",
+   "why": "Limited: at least one qualifying authored change, but not, in one repository, 3+ distinct paths supported by a matching dependency in their own manifest scope, contributed by 2+ different commits (a commit contributes a path when it is the first to touch it; editing a path again contributes nothing). Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 1,
+    "distinct_commits": 1,
+    "repositories": 1,
+    "dependency_supported_paths": 1,
+    "independent_moderate_repositories": 0
+   },
+   "period": {
+    "start": "2026-06-04T00:00:00Z",
+    "end": "2026-06-04T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:1:21440dba05ffe31f6c6bf299dd8da0ff0a5fff52:a6e7db67e85bfc7106a0a7b788f69662"
+   ],
+   "evidence_total": 1,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Test quality, coverage or whether tests pass.",
+    "Whether the tests exercise backend behaviour: path conventions only."
+   ]
+  },
+  {
+   "key": "pull_requests",
+   "title": "Pull requests and reviews",
+   "strength": null,
+   "level": null,
+   "summary": "1 authored pull request(s) linked to qualifying backend commits (1 merged), 2 authored with backend relevance unknown, 1 review(s) you submitted on others' pull requests.",
+   "why": "A pull request is linked to backend work only when it contains a qualifying commit of yours in the same repository: its head, or a commit its recorded merge commit brought in. A merged linked pull request corroborates that implementation evidence but never raises its strength on its own. Reviews are listed as reviewed work and never count as implementation.",
+   "metrics": {
+    "authored_linked": 1,
+    "authored_merged_linked": 1,
+    "authored_relevance_unknown": 2,
+    "reviews_submitted": 1
+   },
+   "period": {
+    "start": "2026-06-02T00:00:00Z",
+    "end": "2026-06-06T00:00:00Z"
+   },
+   "evidence_ids": [
+    "review:1:900",
+    "pr:2:3",
+    "pr:1:2",
+    "pr:1:1"
+   ],
+   "evidence_total": 4,
+   "corroboration_ids": [],
+   "streams": [
+    "pulls",
+    "reviews",
+    "commits"
+   ],
+   "caveats": [
+    {
+     "stream": "pulls",
+     "repository": "me/service",
+     "issue": "capped"
+    }
+   ],
+   "cannot_infer": [
+    "Which files a pull request changed (pull-request files are not ingested).",
+    "Backend relevance of pull requests you reviewed (other authors' commits are not ingested).",
+    "Review depth or content (review text is never stored)."
+   ]
+  },
+  {
+   "key": "ownership",
+   "title": "Contribution ownership and attribution",
+   "strength": null,
+   "level": null,
+   "summary": "Backend paths you authored in 4 repository(ies). Only your own commits are stored, so nothing here is credited from other contributors. A commit found in several repositories (e.g. a fork) is counted once.",
+   "why": "TRACE lists only commits GitHub attributes to your account (and whose author id matches yours). Repository-wide facts such as languages, topics and other people's work are never attributed to you.",
+   "metrics": {
+    "repositories": 4
+   },
+   "period": {
+    "start": "2026-06-02T00:00:00Z",
+    "end": "2026-06-24T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:7:a46e558d11cb2400bab09c1ca969e615142ef3d6:ce429b89a752e48834311089492e53b8",
+    "file:6:c09bb890b096f7306f688cc6d1dad34e7e52a223:b91088afd1aa015924495c0e8bb23aa3",
+    "file:5:84896d3e067884621c0f54334b8d840949665844:265524153427c5c3f0dd9ae087f16a4b",
+    "file:1:b591abbba2f4de490ee0c8b9b34690f986a07db7:c6c7322bab41877059d85c2f155ca564",
+    "file:1:0e8c4304837e44c4e8d02820617bcbf7306458f7:01660612b75ac1e6bd2a47be92752d9d",
+    "file:1:21440dba05ffe31f6c6bf299dd8da0ff0a5fff52:a6e7db67e85bfc7106a0a7b788f69662",
+    "file:1:252bc06763afb3b6c2a0802f7346700ab55f46f5:e4a1c49a69c3744ff200241dc9cd19cc",
+    "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:413e9aa8961126d20e2d90befa13e0f1",
+    "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b0eafe947274d1253c0a6f754259776a",
+    "file:7:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b0eafe947274d1253c0a6f754259776a"
+   ],
+   "evidence_total": 10,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Your share of a repository: other contributors' commits are not ingested.",
+    "Whether you designed or maintain a component."
+   ]
+  }
+ ],
+ "technologies": [
+  {
+   "key": "alembic",
+   "label": "Alembic",
+   "kind": "migrations",
+   "level": "corroborated_usage",
+   "level_explanation": "You authored a file following a Alembic-specific convention (Alembic configuration, environment or revision file.) in the scope of a manifest that declares it. Based on file paths, not file contents.",
+   "repositories": [
+    {
+     "repository": "me/service",
+     "level": "corroborated_usage",
+     "dependency_ids": [
+      "dep:1:10:pypi:alembic"
+     ],
+     "manifest_change_ids": [
+      "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b4ef698db8ca845e5845c4618278f29a"
+     ],
+     "usage_ids": [
+      "file:1:252bc06763afb3b6c2a0802f7346700ab55f46f5:e4a1c49a69c3744ff200241dc9cd19cc"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "express",
+   "label": "Express",
+   "kind": "web_framework",
+   "level": "observed_dependency",
+   "level_explanation": "Declared in your repository's manifest; no authored work links you to it.",
+   "repositories": [
+    {
+     "repository": "me/railway",
+     "level": "observed_dependency",
+     "dependency_ids": [
+      "dep:6:60:npm:express"
+     ],
+     "manifest_change_ids": [],
+     "usage_ids": []
+    }
+   ]
+  },
+  {
+   "key": "fastapi",
+   "label": "FastAPI",
+   "kind": "web_framework",
+   "level": "authored_manifest_change",
+   "level_explanation": "In a manifest you edited: you authored a change to a manifest that declares it. Patches are not stored, so this does not show that you added or changed this dependency, or every dependency listed there, and it does not show you use it.",
+   "repositories": [
+    {
+     "repository": "me/service",
+     "level": "authored_manifest_change",
+     "dependency_ids": [
+      "dep:1:10:pypi:fastapi"
+     ],
+     "manifest_change_ids": [
+      "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b4ef698db8ca845e5845c4618278f29a"
+     ],
+     "usage_ids": []
+    },
+    {
+     "repository": "me/service-fork",
+     "level": "observed_dependency",
+     "dependency_ids": [
+      "dep:7:70:pypi:fastapi"
+     ],
+     "manifest_change_ids": [],
+     "usage_ids": []
+    }
+   ]
+  },
+  {
+   "key": "flask",
+   "label": "Flask",
+   "kind": "web_framework",
+   "level": "observed_dependency",
+   "level_explanation": "Declared in your repository's manifest; no authored work links you to it.",
+   "repositories": [
+    {
+     "repository": "me/captioner",
+     "level": "observed_dependency",
+     "dependency_ids": [
+      "dep:3:30:pypi:flask"
+     ],
+     "manifest_change_ids": [],
+     "usage_ids": []
+    }
+   ]
+  },
+  {
+   "key": "prisma",
+   "label": "Prisma",
+   "kind": "orm",
+   "level": "observed_dependency",
+   "level_explanation": "Declared in your repository's manifest; no authored work links you to it.",
+   "repositories": [
+    {
+     "repository": "me/railway",
+     "level": "observed_dependency",
+     "dependency_ids": [
+      "dep:6:60:npm:prisma"
+     ],
+     "manifest_change_ids": [],
+     "usage_ids": []
+    }
+   ]
+  },
+  {
+   "key": "pytest",
+   "label": "pytest",
+   "kind": "test_framework",
+   "level": "authored_manifest_change",
+   "level_explanation": "In a manifest you edited: you authored a change to a manifest that declares it. Patches are not stored, so this does not show that you added or changed this dependency, or every dependency listed there, and it does not show you use it.",
+   "repositories": [
+    {
+     "repository": "me/service",
+     "level": "authored_manifest_change",
+     "dependency_ids": [
+      "dep:1:10:pypi:pytest"
+     ],
+     "manifest_change_ids": [
+      "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b4ef698db8ca845e5845c4618278f29a"
+     ],
+     "usage_ids": []
+    }
+   ]
+  },
+  {
+   "key": "sqlalchemy",
+   "label": "SQLAlchemy",
+   "kind": "orm",
+   "level": "authored_manifest_change",
+   "level_explanation": "In a manifest you edited: you authored a change to a manifest that declares it. Patches are not stored, so this does not show that you added or changed this dependency, or every dependency listed there, and it does not show you use it.",
+   "repositories": [
+    {
+     "repository": "me/service",
+     "level": "authored_manifest_change",
+     "dependency_ids": [
+      "dep:1:10:pypi:sqlalchemy"
+     ],
+     "manifest_change_ids": [
+      "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b4ef698db8ca845e5845c4618278f29a"
+     ],
+     "usage_ids": []
+    }
+   ]
+  }
+ ],
+ "evidence": [
+  {
+   "id": "file:7:a46e558d11cb2400bab09c1ca969e615142ef3d6:ce429b89a752e48834311089492e53b8",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service-fork",
+   "repository_id": 7,
+   "sha": "a46e558d11cb2400bab09c1ca969e615142ef3d6",
+   "path": "app/api/extra.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-24T00:00:00Z",
+   "url": "https://github.com/r7/commit/a46e558d11cb2400bab09c1ca969e615142ef3d6",
+   "rules": [
+    "api:generic_api_directory"
+   ],
+   "explanations": [
+    "Backend source file in a generic api, apis or handlers directory. Counted only because the file's nearest manifest declares a web framework or API library."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:6:c09bb890b096f7306f688cc6d1dad34e7e52a223:b91088afd1aa015924495c0e8bb23aa3",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/railway",
+   "repository_id": 6,
+   "sha": "c09bb890b096f7306f688cc6d1dad34e7e52a223",
+   "path": "routes/trains.js",
+   "change_status": "modified",
+   "occurred_at": "2026-06-22T00:00:00Z",
+   "url": "https://github.com/r6/commit/c09bb890b096f7306f688cc6d1dad34e7e52a223",
+   "rules": [
+    "api:api_directory"
+   ],
+   "explanations": [
+    "Backend source file in a directory conventionally used for request handling (routes, routers, controllers, endpoints, resolvers)."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:5:84896d3e067884621c0f54334b8d840949665844:265524153427c5c3f0dd9ae087f16a4b",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/no-manifest",
+   "repository_id": 5,
+   "sha": "84896d3e067884621c0f54334b8d840949665844",
+   "path": "api/views.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-21T00:00:00Z",
+   "url": "https://github.com/r5/commit/84896d3e067884621c0f54334b8d840949665844",
+   "rules": [
+    "api:generic_api_directory",
+    "api:api_filename"
+   ],
+   "explanations": [
+    "Backend source file in a generic api, apis or handlers directory. Counted only because the file's nearest manifest declares a web framework or API library.",
+    "File name conventionally used for routing or request handlers (e.g. urls.py, views.py, routes.py, *Controller.java, *.controller.ts)."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:1:b591abbba2f4de490ee0c8b9b34690f986a07db7:c6c7322bab41877059d85c2f155ca564",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "path": "app/api/people.py",
+   "change_status": "renamed",
+   "occurred_at": "2026-06-06T00:00:00Z",
+   "url": "https://github.com/r1/commit/b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "rules": [
+    "api:generic_api_directory"
+   ],
+   "explanations": [
+    "Backend source file in a generic api, apis or handlers directory. Counted only because the file's nearest manifest declares a web framework or API library."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "review:1:900",
+   "type": "review",
+   "relation": "reviewed",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": null,
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-06T00:00:00Z",
+   "url": "https://github.com/me/service/pull/4#pullrequestreview-900",
+   "rules": [
+    "review:relevance_unknown"
+   ],
+   "explanations": [
+    "You reviewed (APPROVED) a pull request by someone. Backend relevance unknown: other authors' commits and pull-request files are not ingested. Reviews never add to implementation strength."
+   ],
+   "shared_sha_repositories": [],
+   "number": 4,
+   "title": "Pull 4",
+   "state": "APPROVED"
+  },
+  {
+   "id": "file:1:0e8c4304837e44c4e8d02820617bcbf7306458f7:01660612b75ac1e6bd2a47be92752d9d",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "0e8c4304837e44c4e8d02820617bcbf7306458f7",
+   "path": "app/routers/orders.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-05T00:00:00Z",
+   "url": "https://github.com/r1/commit/0e8c4304837e44c4e8d02820617bcbf7306458f7",
+   "rules": [
+    "api:api_directory"
+   ],
+   "explanations": [
+    "Backend source file in a directory conventionally used for request handling (routes, routers, controllers, endpoints, resolvers)."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:1:21440dba05ffe31f6c6bf299dd8da0ff0a5fff52:a6e7db67e85bfc7106a0a7b788f69662",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "21440dba05ffe31f6c6bf299dd8da0ff0a5fff52",
+   "path": "tests/test_users.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-04T00:00:00Z",
+   "url": "https://github.com/r1/commit/21440dba05ffe31f6c6bf299dd8da0ff0a5fff52",
+   "rules": [
+    "testing:test_file_convention"
+   ],
+   "explanations": [
+    "Test file by naming or directory convention (e.g. test_*.py, *_test.go, *.test.ts, src/test/)."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "pr:2:3",
+   "type": "pull_request",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-04T00:00:00Z",
+   "url": "https://github.com/me/segmentation/pull/3",
+   "rules": [
+    "pull_request:relevance_unknown"
+   ],
+   "explanations": [
+    "You authored this pull request. Backend relevance unknown: none of the commits TRACE can trace to it is one of your qualifying commits. Commits cannot be traced after a squash or rebase merge or a history rewrite, and pull-request files are not ingested."
+   ],
+   "shared_sha_repositories": [],
+   "number": 3,
+   "title": "Pull 3",
+   "state": "merged"
+  },
+  {
+   "id": "file:1:252bc06763afb3b6c2a0802f7346700ab55f46f5:e4a1c49a69c3744ff200241dc9cd19cc",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "252bc06763afb3b6c2a0802f7346700ab55f46f5",
+   "path": "migrations/versions/0001_users.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-03T00:00:00Z",
+   "url": "https://github.com/r1/commit/252bc06763afb3b6c2a0802f7346700ab55f46f5",
+   "rules": [
+    "persistence:persistence_directory",
+    "usage:alembic"
+   ],
+   "explanations": [
+    "Backend source file in a directory conventionally used for data access or schema changes (migrations, alembic, entities, repositories, db).",
+    "Alembic configuration, environment or revision file."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "pr:1:2",
+   "type": "pull_request",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "c87b2f75c9495d33309b8ca9a535f13740aca1e7",
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-03T00:00:00Z",
+   "url": "https://github.com/me/service/pull/2",
+   "rules": [
+    "pull_request:relevance_unknown"
+   ],
+   "explanations": [
+    "You authored this pull request. Backend relevance unknown: none of the commits TRACE can trace to it is one of your qualifying commits. Commits cannot be traced after a squash or rebase merge or a history rewrite, and pull-request files are not ingested."
+   ],
+   "shared_sha_repositories": [],
+   "number": 2,
+   "title": "Pull 2",
+   "state": "open"
+  },
+  {
+   "id": "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:413e9aa8961126d20e2d90befa13e0f1",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "path": "app/models.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-02T00:00:00Z",
+   "url": "https://github.com/r1/commit/b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "rules": [
+    "persistence:generic_models"
+   ],
+   "explanations": [
+    "Backend source file named or placed as models (models.py, models/). Counted only because the nearest manifest declares an ORM, migration tool or database driver."
+   ],
+   "shared_sha_repositories": [
+    "me/service-fork"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b0eafe947274d1253c0a6f754259776a",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "path": "app/api/users.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-02T00:00:00Z",
+   "url": "https://github.com/r1/commit/b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "rules": [
+    "api:generic_api_directory"
+   ],
+   "explanations": [
+    "Backend source file in a generic api, apis or handlers directory. Counted only because the file's nearest manifest declares a web framework or API library."
+   ],
+   "shared_sha_repositories": [
+    "me/service-fork"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b4ef698db8ca845e5845c4618278f29a",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "path": "requirements.txt",
+   "change_status": "modified",
+   "occurred_at": "2026-06-02T00:00:00Z",
+   "url": "https://github.com/r1/commit/b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "rules": [
+    "manifest:authored_change"
+   ],
+   "explanations": [
+    "You authored a change to this dependency manifest. Patches are not stored, so which lines or dependencies you changed is unknown."
+   ],
+   "shared_sha_repositories": [
+    "me/service-fork"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:7:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:b0eafe947274d1253c0a6f754259776a",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/service-fork",
+   "repository_id": 7,
+   "sha": "b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "path": "app/api/users.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-02T00:00:00Z",
+   "url": "https://github.com/r7/commit/b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "rules": [
+    "api:generic_api_directory"
+   ],
+   "explanations": [
+    "Backend source file in a generic api, apis or handlers directory. Counted only because the file's nearest manifest declares a web framework or API library."
+   ],
+   "shared_sha_repositories": [
+    "me/service"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "pr:1:1",
+   "type": "pull_request",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "252bc06763afb3b6c2a0802f7346700ab55f46f5",
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-02T00:00:00Z",
+   "url": "https://github.com/me/service/pull/1",
+   "rules": [
+    "pull_request:linked_persistence"
+   ],
+   "explanations": [
+    "You authored this pull request; it contains at least one of your qualifying persistence commits."
+   ],
+   "shared_sha_repositories": [],
+   "number": 1,
+   "title": "Pull 1",
+   "state": "merged"
+  },
+  {
+   "id": "dep:1:10:pypi:alembic",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "356a192b7913b04c54574d18c28d46e6395428ab",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/service/blob/356a192b7913b04c54574d18c28d46e6395428ab/requirements.txt",
+   "rules": [
+    "dependency:alembic"
+   ],
+   "explanations": [
+    "requirements.txt declares alembic (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:1:10:pypi:fastapi",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "356a192b7913b04c54574d18c28d46e6395428ab",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/service/blob/356a192b7913b04c54574d18c28d46e6395428ab/requirements.txt",
+   "rules": [
+    "dependency:fastapi"
+   ],
+   "explanations": [
+    "requirements.txt declares fastapi (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:1:10:pypi:pytest",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "356a192b7913b04c54574d18c28d46e6395428ab",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/service/blob/356a192b7913b04c54574d18c28d46e6395428ab/requirements.txt",
+   "rules": [
+    "dependency:pytest"
+   ],
+   "explanations": [
+    "requirements.txt declares pytest (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:1:10:pypi:sqlalchemy",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "356a192b7913b04c54574d18c28d46e6395428ab",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/service/blob/356a192b7913b04c54574d18c28d46e6395428ab/requirements.txt",
+   "rules": [
+    "dependency:sqlalchemy"
+   ],
+   "explanations": [
+    "requirements.txt declares sqlalchemy (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:3:30:pypi:flask",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/captioner",
+   "repository_id": 3,
+   "sha": "77de68daecd823babbb58edb1c8e14d7106e83bb",
+   "path": "pyproject.toml",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/captioner/blob/77de68daecd823babbb58edb1c8e14d7106e83bb/pyproject.toml",
+   "rules": [
+    "dependency:flask"
+   ],
+   "explanations": [
+    "pyproject.toml declares flask (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:6:60:npm:express",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/railway",
+   "repository_id": 6,
+   "sha": "c1dfd96eea8cc2b62785275bca38ac261256e278",
+   "path": "package.json",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/railway/blob/c1dfd96eea8cc2b62785275bca38ac261256e278/package.json",
+   "rules": [
+    "dependency:express"
+   ],
+   "explanations": [
+    "package.json declares express (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:6:60:npm:prisma",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/railway",
+   "repository_id": 6,
+   "sha": "c1dfd96eea8cc2b62785275bca38ac261256e278",
+   "path": "package.json",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/railway/blob/c1dfd96eea8cc2b62785275bca38ac261256e278/package.json",
+   "rules": [
+    "dependency:prisma"
+   ],
+   "explanations": [
+    "package.json declares prisma (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:7:70:pypi:fastapi",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/service-fork",
+   "repository_id": 7,
+   "sha": "902ba3cda1883801594b6e1b452790cc53948fda",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/service-fork/blob/902ba3cda1883801594b6e1b452790cc53948fda/requirements.txt",
+   "rules": [
+    "dependency:fastapi"
+   ],
+   "explanations": [
+    "requirements.txt declares fastapi (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  }
+ ],
+ "excluded": [
+  {
+   "id": "file:2:7e83ca2a65d6f90a809c8570c6c905a941b87732:a7b11a217a48c61cca34096b758fea46:persistence",
+   "type": "commit_file",
+   "repository": "me/segmentation",
+   "sha": "7e83ca2a65d6f90a809c8570c6c905a941b87732",
+   "path": "models/lstm.py",
+   "reason": "generic_path_without_dependency",
+   "detail": "Matches only a generic persistence convention, and its nearest manifest declares no matching dependency.",
+   "url": "https://github.com/r2/commit/7e83ca2a65d6f90a809c8570c6c905a941b87732",
+   "committed_at": "2026-06-10T00:00:00Z"
+  },
+  {
+   "id": "commit:1:bb65d5af60f06ca654295bbce73e2d43310f732e",
+   "type": "commit",
+   "repository": "me/service",
+   "sha": "bb65d5af60f06ca654295bbce73e2d43310f732e",
+   "path": null,
+   "reason": "author_unverified",
+   "detail": "GitHub did not link this commit's author to an account.",
+   "url": "https://github.com/r1/commit/bb65d5af60f06ca654295bbce73e2d43310f732e",
+   "committed_at": "2026-06-09T00:00:00Z"
+  },
+  {
+   "id": "commit:1:b6485633f4901443360d61967ca307d7257f7dd9",
+   "type": "commit",
+   "repository": "me/service",
+   "sha": "b6485633f4901443360d61967ca307d7257f7dd9",
+   "path": null,
+   "reason": "author_mismatch",
+   "detail": "The commit's author is another GitHub account.",
+   "url": "https://github.com/r1/commit/b6485633f4901443360d61967ca307d7257f7dd9",
+   "committed_at": "2026-06-08T00:00:00Z"
+  },
+  {
+   "id": "file:1:b591abbba2f4de490ee0c8b9b34690f986a07db7:712e80382a9f3f82693d9fe2689c2a96",
+   "type": "commit_file",
+   "repository": "me/service",
+   "sha": "b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "path": "app/api/same.py",
+   "reason": "rename_only",
+   "detail": null,
+   "url": "https://github.com/r1/commit/b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "committed_at": "2026-06-06T00:00:00Z"
+  },
+  {
+   "id": "file:1:b591abbba2f4de490ee0c8b9b34690f986a07db7:e84793898fa17e52d2dec913c0b351af",
+   "type": "commit_file",
+   "repository": "me/service",
+   "sha": "b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "path": "app/api/legacy.py",
+   "reason": "removed_file",
+   "detail": null,
+   "url": "https://github.com/r1/commit/b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "committed_at": "2026-06-06T00:00:00Z"
+  },
+  {
+   "id": "file:1:b591abbba2f4de490ee0c8b9b34690f986a07db7:f690a6ca254bc3369f6b8305e46fbdfb",
+   "type": "commit_file",
+   "repository": "me/service",
+   "sha": "b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "path": "app/api/blob.py",
+   "reason": "binary_file",
+   "detail": null,
+   "url": "https://github.com/r1/commit/b591abbba2f4de490ee0c8b9b34690f986a07db7",
+   "committed_at": "2026-06-06T00:00:00Z"
+  },
+  {
+   "id": "file:7:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:413e9aa8961126d20e2d90befa13e0f1:persistence",
+   "type": "commit_file",
+   "repository": "me/service-fork",
+   "sha": "b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "path": "app/models.py",
+   "reason": "generic_path_without_dependency",
+   "detail": "Matches only a generic persistence convention, and its nearest manifest declares no matching dependency.",
+   "url": "https://github.com/r7/commit/b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "committed_at": "2026-06-02T00:00:00Z"
+  },
+  {
+   "id": "commit:1:f29bc91bbdab169fc0c0a326965953d11c7dff83",
+   "type": "commit",
+   "repository": "me/service",
+   "sha": "f29bc91bbdab169fc0c0a326965953d11c7dff83",
+   "path": null,
+   "reason": "parent_metadata_uncertain",
+   "detail": "No parent SHAs are recorded: a root commit or incomplete metadata; TRACE cannot tell which.",
+   "url": "https://github.com/r1/commit/f29bc91bbdab169fc0c0a326965953d11c7dff83",
+   "committed_at": "2026-06-01T00:00:00Z"
+  },
+  {
+   "id": "commit:1:6f11328affdaa6105a09a80d49b296b42bede60f",
+   "type": "commit",
+   "repository": "me/service",
+   "sha": "6f11328affdaa6105a09a80d49b296b42bede60f",
+   "path": null,
+   "reason": "merge_commit",
+   "detail": "Merge commit (2 parents).",
+   "url": "https://github.com/r1/commit/6f11328affdaa6105a09a80d49b296b42bede60f",
+   "committed_at": "2026-06-07T00:00:00Z"
+  }
+ ],
+ "excluded_total": 9,
+ "excluded_by_reason": {
+  "author_mismatch": 1,
+  "author_unverified": 1,
+  "binary_file": 1,
+  "generic_path_without_dependency": 2,
+  "merge_commit": 1,
+  "parent_metadata_uncertain": 1,
+  "removed_file": 1,
+  "rename_only": 1
+ },
+ "unclassified": [
+  {
+   "id": "unclassified:1:d355af669766ee3562643e8e5034f715",
+   "repository": "me/service",
+   "path": "server.py",
+   "file_kind": "application",
+   "reason": "entry_point_not_classified",
+   "detail": "May be backend work: a server entry-point file name, and the nearest manifest declares a web framework. No rule says what the file does, so it is not counted.",
+   "authored_commits": 1,
+   "last_sha": "0e8c4304837e44c4e8d02820617bcbf7306458f7",
+   "last_changed_at": "2026-06-05T00:00:00Z",
+   "url": "https://github.com/r1/commit/0e8c4304837e44c4e8d02820617bcbf7306458f7"
+  },
+  {
+   "id": "unclassified:1:ce6a416c5ed3a0812f73cfc51e9cc606",
+   "repository": "me/service",
+   "path": "backend/worker.py",
+   "file_kind": "application",
+   "reason": "backend_directory_not_classified",
+   "detail": "May be backend work: in a backend or server directory whose nearest manifest declares a backend dependency, but no rule recognises the path, so it is not counted.",
+   "authored_commits": 1,
+   "last_sha": "0e8c4304837e44c4e8d02820617bcbf7306458f7",
+   "last_changed_at": "2026-06-05T00:00:00Z",
+   "url": "https://github.com/r1/commit/0e8c4304837e44c4e8d02820617bcbf7306458f7"
+  }
+ ],
+ "unclassified_total": 2,
+ "unclassified_by_reason": {
+  "backend_directory_not_classified": 1,
+  "entry_point_not_classified": 1
+ },
+ "ownership": [
+  {
+   "repository": "me/no-manifest",
+   "is_fork": false,
+   "is_private": false,
+   "authored_paths": {
+    "api": 1,
+    "persistence": 0,
+    "testing": 0
+   },
+   "authored_commits": 1,
+   "shared_commits_counted_elsewhere": 0,
+   "first_authored_at": "2026-06-21T00:00:00Z",
+   "last_authored_at": "2026-06-21T00:00:00Z",
+   "shared_sha_repositories": []
+  },
+  {
+   "repository": "me/railway",
+   "is_fork": false,
+   "is_private": true,
+   "authored_paths": {
+    "api": 1,
+    "persistence": 0,
+    "testing": 0
+   },
+   "authored_commits": 1,
+   "shared_commits_counted_elsewhere": 0,
+   "first_authored_at": "2026-06-22T00:00:00Z",
+   "last_authored_at": "2026-06-22T00:00:00Z",
+   "shared_sha_repositories": []
+  },
+  {
+   "repository": "me/service",
+   "is_fork": false,
+   "is_private": false,
+   "authored_paths": {
+    "api": 3,
+    "persistence": 2,
+    "testing": 1
+   },
+   "authored_commits": 5,
+   "shared_commits_counted_elsewhere": 0,
+   "first_authored_at": "2026-06-02T00:00:00Z",
+   "last_authored_at": "2026-06-06T00:00:00Z",
+   "shared_sha_repositories": [
+    "me/service-fork"
+   ]
+  },
+  {
+   "repository": "me/service-fork",
+   "is_fork": true,
+   "is_private": false,
+   "authored_paths": {
+    "api": 1,
+    "persistence": 0,
+    "testing": 0
+   },
+   "authored_commits": 1,
+   "shared_commits_counted_elsewhere": 1,
+   "first_authored_at": "2026-06-02T00:00:00Z",
+   "last_authored_at": "2026-06-24T00:00:00Z",
+   "shared_sha_repositories": [
+    "me/service"
+   ]
+  }
+ ],
+ "limitations": [
+  "Only repositories you own and that GitHub showed to TRACE's sign-in (public repositories) are covered; work in other repositories is not.",
+  "Only default-branch commits GitHub attributes to your account, within the sync window and per-repository budgets, are stored.",
+  "File contents and patches are never stored: categories come from path conventions, which can mislead (e.g. models.py in a non-database project).",
+  "Generic conventions (api/, apis/, handlers/ and models/ directories, models.py, .graphql, .sql and .proto files) count only when the file's nearest manifest declares a matching dependency, so projects whose manifests list no dependencies (Gradle, Gemfile) lose that evidence.",
+  "Unclassified files are listed only for server entry points beside a web framework and for backend/ or server/ directories. Other files no rule recognises (e.g. app/services/) are not listed, even in a backend project.",
+  "Pull-request files are not ingested. Squash-merged and rebase-merged pull requests, and those whose history was rewritten, do not link to your commits; an unmerged one links only by its head commit.",
+  "Gemfile, Gradle and other presence-only manifests list no dependencies, so their frameworks cannot be detected.",
+  "Co-authored-by trailers are ignored; commits whose author GitHub could not link to your account are excluded.",
+  "A merge commit whose parent list was recorded incompletely may look like a normal commit; TRACE cannot detect that.",
+  "Strength describes how well the records support a signal. It is not a skill or seniority rating."
+ ]
+}
