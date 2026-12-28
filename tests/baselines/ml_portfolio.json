@@ -1,0 +1,1291 @@
+{
+ "developer": "me",
+ "rules_version": "m2.9-ml-2",
+ "assessment_status": "assessed",
+ "provisional": false,
+ "sync": {
+  "state": "succeeded",
+  "job_id": "job",
+  "created_at": "2026-06-01T00:00:00Z",
+  "finished_at": "2026-06-01T00:00:00Z",
+  "deep_incomplete": false,
+  "paused_reason": null,
+  "provisional": false
+ },
+ "period": {
+  "start": "2026-06-01T00:00:00Z",
+  "end": "2026-06-25T00:00:00Z",
+  "history_days": 365
+ },
+ "coverage": [
+  {
+   "repository": "me/service",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/segmentation",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/captioner",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/pytorch-tutorial",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/no-manifest",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/railway",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/service-fork",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  },
+  {
+   "repository": "me/segmentation-fork",
+   "selection_status": "selected",
+   "coverage_state": "synced",
+   "commits": {
+    "status": "ok"
+   },
+   "changed_files": {
+    "status": "ok"
+   },
+   "pulls": {
+    "status": "ok"
+   },
+   "reviews": {
+    "status": "ok"
+   },
+   "manifests": {
+    "status": "ok"
+   }
+  }
+ ],
+ "signals": [
+  {
+   "key": "frameworks",
+   "title": "ML libraries",
+   "strength": null,
+   "level": null,
+   "summary": "in a manifest you edited: PyTorch, scikit-learn; observed only: Hugging Face Transformers.",
+   "why": "Libraries come from your repositories' current manifests. A declared library never counts as ML work by itself.",
+   "metrics": {
+    "technologies": 3,
+    "corroborated": 0,
+    "authored_manifest_change": 2,
+    "observed_only": 1
+   },
+   "period": {
+    "start": "2026-06-16T00:00:00Z",
+    "end": "2026-06-16T00:00:00Z"
+   },
+   "evidence_ids": [
+    "dep:2:20:pypi:scikit-learn",
+    "dep:2:20:pypi:torch",
+    "dep:3:30:pypi:transformers",
+    "dep:8:80:pypi:torch",
+    "file:2:d0af3c855d8d73e72da7af92e35b59d16716066b:b4ef698db8ca845e5845c4618278f29a"
+   ],
+   "evidence_total": 5,
+   "corroboration_ids": [],
+   "streams": [
+    "manifests",
+    "changed_files",
+    "commits"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Whether you used a declared library, or for training or inference."
+   ]
+  },
+  {
+   "key": "modelling",
+   "title": "Metadata suggesting model definition",
+   "strength": "limited",
+   "level": null,
+   "summary": "1 file(s) whose names and commit messages suggest model definition, changed in 1 of your commits across 1 repository(ies) (commits shared by forks counted once). The code itself was not checked.",
+   "why": "Limited: at least one file whose path and commit message agree, but not, in one repository, 3+ such files under a manifest declaring a fitting library, introduced by 2+ commits and described in 2+. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 1,
+    "distinct_commits": 1,
+    "described_commits": 1,
+    "repositories": 1
+   },
+   "period": {
+    "start": "2026-06-10T00:00:00Z",
+    "end": "2026-06-10T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:2:7e83ca2a65d6f90a809c8570c6c905a941b87732:a7b11a217a48c61cca34096b758fea46"
+   ],
+   "evidence_total": 1,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "What the code does: file contents are not stored, so TRACE relies on your commit messages for it.",
+    "Whether the work is original, follows a tutorial or was generated.",
+    "Model quality, results, or whether a model was ever trained or deployed."
+   ]
+  },
+  {
+   "key": "training",
+   "title": "Metadata suggesting model training",
+   "strength": "moderate",
+   "level": null,
+   "summary": "5 file(s) whose names and commit messages suggest model training, changed in 5 of your commits across 3 repository(ies) (commits shared by forks counted once). The code itself was not checked.",
+   "why": "Moderate: in one repository, 3+ files whose path, declared library and commit message agree, introduced by 2+ commits and described in 2+. This is the highest level given: TRACE cannot verify a message against the code. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 5,
+    "distinct_commits": 5,
+    "described_commits": 3,
+    "repositories": 3
+   },
+   "period": {
+    "start": "2026-06-10T00:00:00Z",
+    "end": "2026-06-25T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:8:32f28ea03b1b20126629d2ca63fc6665b0bbb604:96adc1ebafc11569070cda1b509878f6",
+    "file:8:32f28ea03b1b20126629d2ca63fc6665b0bbb604:b527036f8adcc5519680891fb5065202",
+    "file:6:c09bb890b096f7306f688cc6d1dad34e7e52a223:d16a1cb0fb1005f69da3088a2e2a4b6b",
+    "file:3:6b1f53303a732ccc8c6aae6640399827c15250e3:5e1c9c55c9593d061fc43ac6e875a098",
+    "file:2:d0af3c855d8d73e72da7af92e35b59d16716066b:9848029c72a23b7cf435036eda4744e8",
+    "file:2:32f28ea03b1b20126629d2ca63fc6665b0bbb604:96adc1ebafc11569070cda1b509878f6",
+    "file:2:32f28ea03b1b20126629d2ca63fc6665b0bbb604:b527036f8adcc5519680891fb5065202",
+    "file:2:7e83ca2a65d6f90a809c8570c6c905a941b87732:9848029c72a23b7cf435036eda4744e8"
+   ],
+   "evidence_total": 8,
+   "corroboration_ids": [
+    "pr:2:3"
+   ],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "What the code does: file contents are not stored, so TRACE relies on your commit messages for it.",
+    "Whether the work is original, follows a tutorial or was generated.",
+    "Model quality, results, or whether a model was ever trained or deployed."
+   ]
+  },
+  {
+   "key": "evaluation",
+   "title": "Metadata suggesting model evaluation",
+   "strength": "limited",
+   "level": null,
+   "summary": "2 file(s) whose names and commit messages suggest model evaluation, changed in 2 of your commits across 2 repository(ies) (commits shared by forks counted once). The code itself was not checked.",
+   "why": "Limited: at least one file whose path and commit message agree, but not, in one repository, 3+ such files under a manifest declaring a fitting library, introduced by 2+ commits and described in 2+. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 2,
+    "distinct_commits": 2,
+    "described_commits": 1,
+    "repositories": 2
+   },
+   "period": {
+    "start": "2026-06-12T00:00:00Z",
+    "end": "2026-06-21T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:5:84896d3e067884621c0f54334b8d840949665844:acb357904d289467c0cd33a1995d2746",
+    "file:2:23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca:acb357904d289467c0cd33a1995d2746"
+   ],
+   "evidence_total": 2,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "What the code does: file contents are not stored, so TRACE relies on your commit messages for it.",
+    "Whether the work is original, follows a tutorial or was generated.",
+    "Model quality, results, or whether a model was ever trained or deployed."
+   ]
+  },
+  {
+   "key": "data_preparation",
+   "title": "Metadata suggesting data preparation for ML",
+   "strength": "limited",
+   "level": null,
+   "summary": "1 file(s) whose names and commit messages suggest data preparation for ML, changed in 1 of your commits across 1 repository(ies) (commits shared by forks counted once). The code itself was not checked.",
+   "why": "Limited: at least one file whose path and commit message agree, but not, in one repository, 3+ such files under a manifest declaring a fitting library, introduced by 2+ commits and described in 2+. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 1,
+    "distinct_commits": 1,
+    "described_commits": 1,
+    "repositories": 1
+   },
+   "period": {
+    "start": "2026-06-12T00:00:00Z",
+    "end": "2026-06-12T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:2:23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca:a639106b543f1b41b33b893f95f4d4aa"
+   ],
+   "evidence_total": 1,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "What the code does: file contents are not stored, so TRACE relies on your commit messages for it.",
+    "Whether the work is original, follows a tutorial or was generated.",
+    "Model quality, results, or whether a model was ever trained or deployed."
+   ]
+  },
+  {
+   "key": "inference",
+   "title": "Metadata suggesting model inference",
+   "strength": "limited",
+   "level": null,
+   "summary": "1 file(s) whose names and commit messages suggest model inference, changed in 1 of your commits across 1 repository(ies) (commits shared by forks counted once). The code itself was not checked.",
+   "why": "Limited: at least one file whose path and commit message agree, but not, in one repository, 3+ such files under a manifest declaring a fitting library, introduced by 2+ commits and described in 2+. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 1,
+    "distinct_commits": 1,
+    "described_commits": 1,
+    "repositories": 1
+   },
+   "period": {
+    "start": "2026-06-18T00:00:00Z",
+    "end": "2026-06-18T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:3:2f22765d04931a078909145ca628d2264c852d7d:8c0fc337f7dd2d98cb51d99bb8cf87ff"
+   ],
+   "evidence_total": 1,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "What the code does: file contents are not stored, so TRACE relies on your commit messages for it.",
+    "Whether the work is original, follows a tutorial or was generated.",
+    "Model quality, results, or whether a model was ever trained or deployed."
+   ]
+  },
+  {
+   "key": "pull_requests",
+   "title": "Pull requests and reviews",
+   "strength": null,
+   "level": null,
+   "summary": "1 authored pull request(s) contain credited ML commits (1 merged), 2 with ML relevance unknown, 1 review(s) you submitted.",
+   "why": "A pull request is linked only when TRACE can trace one of your credited commits to it. It never raises a strength.",
+   "metrics": {
+    "authored_linked": 1,
+    "authored_merged_linked": 1,
+    "authored_relevance_unknown": 2,
+    "reviews_submitted": 1
+   },
+   "period": {
+    "start": "2026-06-02T00:00:00Z",
+    "end": "2026-06-06T00:00:00Z"
+   },
+   "evidence_ids": [
+    "review:1:900",
+    "pr:2:3",
+    "pr:1:2",
+    "pr:1:1"
+   ],
+   "evidence_total": 4,
+   "corroboration_ids": [],
+   "streams": [
+    "pulls",
+    "reviews",
+    "commits"
+   ],
+   "caveats": [
+    {
+     "stream": "pulls",
+     "repository": "me/service",
+     "issue": "capped"
+    }
+   ],
+   "cannot_infer": [
+    "Which files a pull request changed, or what a review said."
+   ]
+  },
+  {
+   "key": "ownership",
+   "title": "Contribution ownership and attribution",
+   "strength": null,
+   "level": null,
+   "summary": "Files whose metadata suggests ML work in 4 repository(ies), from your own commits only. A commit found in several repositories counts once.",
+   "why": "Only commits GitHub attributes to your account are looked at.",
+   "metrics": {
+    "repositories": 4
+   },
+   "period": {
+    "start": "2026-06-10T00:00:00Z",
+    "end": "2026-06-25T00:00:00Z"
+   },
+   "evidence_ids": [
+    "file:8:32f28ea03b1b20126629d2ca63fc6665b0bbb604:96adc1ebafc11569070cda1b509878f6",
+    "file:8:32f28ea03b1b20126629d2ca63fc6665b0bbb604:b527036f8adcc5519680891fb5065202",
+    "file:6:c09bb890b096f7306f688cc6d1dad34e7e52a223:d16a1cb0fb1005f69da3088a2e2a4b6b",
+    "file:5:84896d3e067884621c0f54334b8d840949665844:acb357904d289467c0cd33a1995d2746",
+    "file:3:6b1f53303a732ccc8c6aae6640399827c15250e3:5e1c9c55c9593d061fc43ac6e875a098",
+    "file:3:2f22765d04931a078909145ca628d2264c852d7d:8c0fc337f7dd2d98cb51d99bb8cf87ff",
+    "file:2:d0af3c855d8d73e72da7af92e35b59d16716066b:9848029c72a23b7cf435036eda4744e8",
+    "file:2:23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca:a639106b543f1b41b33b893f95f4d4aa",
+    "file:2:23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca:acb357904d289467c0cd33a1995d2746",
+    "file:2:32f28ea03b1b20126629d2ca63fc6665b0bbb604:96adc1ebafc11569070cda1b509878f6",
+    "file:2:32f28ea03b1b20126629d2ca63fc6665b0bbb604:b527036f8adcc5519680891fb5065202",
+    "file:2:7e83ca2a65d6f90a809c8570c6c905a941b87732:9848029c72a23b7cf435036eda4744e8",
+    "file:2:7e83ca2a65d6f90a809c8570c6c905a941b87732:a7b11a217a48c61cca34096b758fea46"
+   ],
+   "evidence_total": 13,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Your share of a repository, or who designed it."
+   ]
+  }
+ ],
+ "technologies": [
+  {
+   "key": "transformers",
+   "label": "Hugging Face Transformers",
+   "kind": "pretrained_model_library",
+   "level": "observed_dependency",
+   "level_explanation": "Declared in your repository's manifest; no authored work links you to it.",
+   "repositories": [
+    {
+     "repository": "me/captioner",
+     "level": "observed_dependency",
+     "dependency_ids": [
+      "dep:3:30:pypi:transformers"
+     ],
+     "manifest_change_ids": [],
+     "usage_ids": []
+    }
+   ]
+  },
+  {
+   "key": "pytorch",
+   "label": "PyTorch",
+   "kind": "ml_training_library",
+   "level": "authored_manifest_change",
+   "level_explanation": "In a manifest you edited: you authored a change to a manifest that declares it. Patches are not stored, so this does not show that you added or changed this dependency, or every dependency listed there, and it does not show you use it.",
+   "repositories": [
+    {
+     "repository": "me/segmentation",
+     "level": "authored_manifest_change",
+     "dependency_ids": [
+      "dep:2:20:pypi:torch"
+     ],
+     "manifest_change_ids": [
+      "file:2:d0af3c855d8d73e72da7af92e35b59d16716066b:b4ef698db8ca845e5845c4618278f29a"
+     ],
+     "usage_ids": []
+    },
+    {
+     "repository": "me/segmentation-fork",
+     "level": "observed_dependency",
+     "dependency_ids": [
+      "dep:8:80:pypi:torch"
+     ],
+     "manifest_change_ids": [],
+     "usage_ids": []
+    }
+   ]
+  },
+  {
+   "key": "scikit-learn",
+   "label": "scikit-learn",
+   "kind": "ml_training_library",
+   "level": "authored_manifest_change",
+   "level_explanation": "In a manifest you edited: you authored a change to a manifest that declares it. Patches are not stored, so this does not show that you added or changed this dependency, or every dependency listed there, and it does not show you use it.",
+   "repositories": [
+    {
+     "repository": "me/segmentation",
+     "level": "authored_manifest_change",
+     "dependency_ids": [
+      "dep:2:20:pypi:scikit-learn"
+     ],
+     "manifest_change_ids": [
+      "file:2:d0af3c855d8d73e72da7af92e35b59d16716066b:b4ef698db8ca845e5845c4618278f29a"
+     ],
+     "usage_ids": []
+    }
+   ]
+  }
+ ],
+ "evidence": [
+  {
+   "id": "file:8:32f28ea03b1b20126629d2ca63fc6665b0bbb604:96adc1ebafc11569070cda1b509878f6",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation-fork",
+   "repository_id": 8,
+   "sha": "32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "path": "trainer.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-25T00:00:00Z",
+   "url": "https://github.com/r8/commit/32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "rules": [
+    "training:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for training code.",
+    "Your commit message says: dropout, learning rate."
+   ],
+   "shared_sha_repositories": [
+    "me/segmentation"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:8:32f28ea03b1b20126629d2ca63fc6665b0bbb604:b527036f8adcc5519680891fb5065202",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation-fork",
+   "repository_id": 8,
+   "sha": "32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "path": "train_cnn.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-25T00:00:00Z",
+   "url": "https://github.com/r8/commit/32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "rules": [
+    "training:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for training code.",
+    "Your commit message says: dropout, learning rate."
+   ],
+   "shared_sha_repositories": [
+    "me/segmentation"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:6:c09bb890b096f7306f688cc6d1dad34e7e52a223:d16a1cb0fb1005f69da3088a2e2a4b6b",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/railway",
+   "repository_id": 6,
+   "sha": "c09bb890b096f7306f688cc6d1dad34e7e52a223",
+   "path": "train_times.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-22T00:00:00Z",
+   "url": "https://github.com/r6/commit/c09bb890b096f7306f688cc6d1dad34e7e52a223",
+   "rules": [
+    "training:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for training code.",
+    "Your commit message says: epochs."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:5:84896d3e067884621c0f54334b8d840949665844:acb357904d289467c0cd33a1995d2746",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/no-manifest",
+   "repository_id": 5,
+   "sha": "84896d3e067884621c0f54334b8d840949665844",
+   "path": "evaluate.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-21T00:00:00Z",
+   "url": "https://github.com/r5/commit/84896d3e067884621c0f54334b8d840949665844",
+   "rules": [
+    "evaluation:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for evaluation code.",
+    "Your commit message says: cross-validation, logits."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:3:6b1f53303a732ccc8c6aae6640399827c15250e3:5e1c9c55c9593d061fc43ac6e875a098",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/captioner",
+   "repository_id": 3,
+   "sha": "6b1f53303a732ccc8c6aae6640399827c15250e3",
+   "path": "finetune.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-19T00:00:00Z",
+   "url": "https://github.com/r3/commit/6b1f53303a732ccc8c6aae6640399827c15250e3",
+   "rules": [
+    "training:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for training code.",
+    "Your commit message says: fine-tune, learning rate."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:3:2f22765d04931a078909145ca628d2264c852d7d:8c0fc337f7dd2d98cb51d99bb8cf87ff",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/captioner",
+   "repository_id": 3,
+   "sha": "2f22765d04931a078909145ca628d2264c852d7d",
+   "path": "inference.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-18T00:00:00Z",
+   "url": "https://github.com/r3/commit/2f22765d04931a078909145ca628d2264c852d7d",
+   "rules": [
+    "inference:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for inference code.",
+    "Your commit message says: bert, classifier."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:d0af3c855d8d73e72da7af92e35b59d16716066b:9848029c72a23b7cf435036eda4744e8",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "d0af3c855d8d73e72da7af92e35b59d16716066b",
+   "path": "train_lstm.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-16T00:00:00Z",
+   "url": "https://github.com/r2/commit/d0af3c855d8d73e72da7af92e35b59d16716066b",
+   "rules": [
+    "training:name"
+   ],
+   "explanations": [
+    "File name often used for training code."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:d0af3c855d8d73e72da7af92e35b59d16716066b:b4ef698db8ca845e5845c4618278f29a",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "d0af3c855d8d73e72da7af92e35b59d16716066b",
+   "path": "requirements.txt",
+   "change_status": "modified",
+   "occurred_at": "2026-06-16T00:00:00Z",
+   "url": "https://github.com/r2/commit/d0af3c855d8d73e72da7af92e35b59d16716066b",
+   "rules": [
+    "manifest:authored_change"
+   ],
+   "explanations": [
+    "You authored a change to this dependency manifest. Patches are not stored, so which lines or dependencies you changed is unknown."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca:a639106b543f1b41b33b893f95f4d4aa",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca",
+   "path": "data/loader.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-12T00:00:00Z",
+   "url": "https://github.com/r2/commit/23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca",
+   "rules": [
+    "data_preparation:directory",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "Directory often used for data preparation code, and by other software.",
+    "Your commit message says: f1 score."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca:acb357904d289467c0cd33a1995d2746",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca",
+   "path": "evaluate.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-12T00:00:00Z",
+   "url": "https://github.com/r2/commit/23a5fd0ea5ac115cc0ec34e63db15f090c85a5ca",
+   "rules": [
+    "evaluation:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for evaluation code.",
+    "Your commit message says: f1 score."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:32f28ea03b1b20126629d2ca63fc6665b0bbb604:96adc1ebafc11569070cda1b509878f6",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "path": "trainer.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-11T00:00:00Z",
+   "url": "https://github.com/r2/commit/32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "rules": [
+    "training:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for training code.",
+    "Your commit message says: dropout, learning rate."
+   ],
+   "shared_sha_repositories": [
+    "me/segmentation-fork"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:32f28ea03b1b20126629d2ca63fc6665b0bbb604:b527036f8adcc5519680891fb5065202",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "path": "train_cnn.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-11T00:00:00Z",
+   "url": "https://github.com/r2/commit/32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "rules": [
+    "training:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for training code.",
+    "Your commit message says: dropout, learning rate."
+   ],
+   "shared_sha_repositories": [
+    "me/segmentation-fork"
+   ],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:7e83ca2a65d6f90a809c8570c6c905a941b87732:9848029c72a23b7cf435036eda4744e8",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "7e83ca2a65d6f90a809c8570c6c905a941b87732",
+   "path": "train_lstm.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-10T00:00:00Z",
+   "url": "https://github.com/r2/commit/7e83ca2a65d6f90a809c8570c6c905a941b87732",
+   "rules": [
+    "training:name",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "File name often used for training code.",
+    "Your commit message says: early stopping, lstm."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "file:2:7e83ca2a65d6f90a809c8570c6c905a941b87732:a7b11a217a48c61cca34096b758fea46",
+   "type": "commit_file",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "7e83ca2a65d6f90a809c8570c6c905a941b87732",
+   "path": "models/lstm.py",
+   "change_status": "modified",
+   "occurred_at": "2026-06-10T00:00:00Z",
+   "url": "https://github.com/r2/commit/7e83ca2a65d6f90a809c8570c6c905a941b87732",
+   "rules": [
+    "modelling:directory",
+    "message:ml_terms"
+   ],
+   "explanations": [
+    "Directory often used for modelling code, and by other software.",
+    "Your commit message says: early stopping, lstm."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "review:1:900",
+   "type": "review",
+   "relation": "reviewed",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": null,
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-06T00:00:00Z",
+   "url": "https://github.com/me/service/pull/4#pullrequestreview-900",
+   "rules": [
+    "review:relevance_unknown"
+   ],
+   "explanations": [
+    "You reviewed (APPROVED) a pull request by someone. ML relevance unknown."
+   ],
+   "shared_sha_repositories": [],
+   "number": 4,
+   "title": "Pull 4",
+   "state": "APPROVED"
+  },
+  {
+   "id": "pr:2:3",
+   "type": "pull_request",
+   "relation": "authored",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "32f28ea03b1b20126629d2ca63fc6665b0bbb604",
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-04T00:00:00Z",
+   "url": "https://github.com/me/segmentation/pull/3",
+   "rules": [
+    "pull_request:linked_training"
+   ],
+   "explanations": [
+    "You authored this pull request; it contains at least one of your credited training commits."
+   ],
+   "shared_sha_repositories": [],
+   "number": 3,
+   "title": "Pull 3",
+   "state": "merged"
+  },
+  {
+   "id": "pr:1:2",
+   "type": "pull_request",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "c87b2f75c9495d33309b8ca9a535f13740aca1e7",
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-03T00:00:00Z",
+   "url": "https://github.com/me/service/pull/2",
+   "rules": [
+    "pull_request:relevance_unknown"
+   ],
+   "explanations": [
+    "You authored this pull request. ML relevance unknown: none of the commits TRACE can trace to it is credited."
+   ],
+   "shared_sha_repositories": [],
+   "number": 2,
+   "title": "Pull 2",
+   "state": "open"
+  },
+  {
+   "id": "pr:1:1",
+   "type": "pull_request",
+   "relation": "authored",
+   "repository": "me/service",
+   "repository_id": 1,
+   "sha": "252bc06763afb3b6c2a0802f7346700ab55f46f5",
+   "path": null,
+   "change_status": null,
+   "occurred_at": "2026-06-02T00:00:00Z",
+   "url": "https://github.com/me/service/pull/1",
+   "rules": [
+    "pull_request:relevance_unknown"
+   ],
+   "explanations": [
+    "You authored this pull request. ML relevance unknown: none of the commits TRACE can trace to it is credited."
+   ],
+   "shared_sha_repositories": [],
+   "number": 1,
+   "title": "Pull 1",
+   "state": "merged"
+  },
+  {
+   "id": "dep:2:20:pypi:scikit-learn",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "da4b9237bacccdf19c0760cab7aec4a8359010b0",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/segmentation/blob/da4b9237bacccdf19c0760cab7aec4a8359010b0/requirements.txt",
+   "rules": [
+    "dependency:scikit-learn"
+   ],
+   "explanations": [
+    "requirements.txt declares scikit-learn (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:2:20:pypi:torch",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/segmentation",
+   "repository_id": 2,
+   "sha": "da4b9237bacccdf19c0760cab7aec4a8359010b0",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/segmentation/blob/da4b9237bacccdf19c0760cab7aec4a8359010b0/requirements.txt",
+   "rules": [
+    "dependency:pytorch"
+   ],
+   "explanations": [
+    "requirements.txt declares torch (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:3:30:pypi:transformers",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/captioner",
+   "repository_id": 3,
+   "sha": "77de68daecd823babbb58edb1c8e14d7106e83bb",
+   "path": "pyproject.toml",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/captioner/blob/77de68daecd823babbb58edb1c8e14d7106e83bb/pyproject.toml",
+   "rules": [
+    "dependency:transformers"
+   ],
+   "explanations": [
+    "pyproject.toml declares transformers (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  },
+  {
+   "id": "dep:8:80:pypi:torch",
+   "type": "manifest_dependency",
+   "relation": "observed",
+   "repository": "me/segmentation-fork",
+   "repository_id": 8,
+   "sha": "fe5dbbcea5ce7e2988b8c69bcfdfde8904aabc1f",
+   "path": "requirements.txt",
+   "change_status": null,
+   "occurred_at": null,
+   "url": "https://github.com/me/segmentation-fork/blob/fe5dbbcea5ce7e2988b8c69bcfdfde8904aabc1f/requirements.txt",
+   "rules": [
+    "dependency:pytorch"
+   ],
+   "explanations": [
+    "requirements.txt declares torch (dependencies). A declared dependency shows the project depends on it, not that you used it."
+   ],
+   "shared_sha_repositories": [],
+   "number": null,
+   "title": null,
+   "state": null
+  }
+ ],
+ "excluded": [
+  {
+   "id": "file:4:ee17560c8b77385b5bb8d8687820f9b82f3fdcdf:e44f4a60e89e820dde9bb27afa634965:training",
+   "type": "commit_file",
+   "repository": "me/pytorch-tutorial",
+   "sha": "ee17560c8b77385b5bb8d8687820f9b82f3fdcdf",
+   "path": "train.py",
+   "reason": "learning_material",
+   "detail": "The repository or directory is named as a course, tutorial or exercise. TRACE cannot tell your own work there from the material.",
+   "url": "https://github.com/r4/commit/ee17560c8b77385b5bb8d8687820f9b82f3fdcdf",
+   "committed_at": "2026-06-20T00:00:00Z"
+  },
+  {
+   "id": "file:3:2f22765d04931a078909145ca628d2264c852d7d:e44f4a60e89e820dde9bb27afa634965:training",
+   "type": "commit_file",
+   "repository": "me/captioner",
+   "sha": "2f22765d04931a078909145ca628d2264c852d7d",
+   "path": "train.py",
+   "reason": "not_described_as_ml",
+   "detail": "Only the path (and any declared library) suggests ML work: no message of your commits to this file describes any. Names like train_*.py and data/ are used by other software too.",
+   "url": "https://github.com/r3/commit/2f22765d04931a078909145ca628d2264c852d7d",
+   "committed_at": "2026-06-18T00:00:00Z"
+  },
+  {
+   "id": "commit:2:bacd36d82914be00c27fe0401da330db7174167f",
+   "type": "commit",
+   "repository": "me/segmentation",
+   "sha": "bacd36d82914be00c27fe0401da330db7174167f",
+   "path": null,
+   "reason": "parent_metadata_uncertain",
+   "detail": "No parent SHAs are recorded: a root commit or incomplete metadata; TRACE cannot tell which.",
+   "url": "https://github.com/r2/commit/bacd36d82914be00c27fe0401da330db7174167f",
+   "committed_at": "2026-06-17T00:00:00Z"
+  },
+  {
+   "id": "file:2:07a5d2c54ca81141164e3d9d9f0bd01ef61fa192:fed65002074d5269bfd236f42a0de045",
+   "type": "commit_file",
+   "repository": "me/segmentation",
+   "sha": "07a5d2c54ca81141164e3d9d9f0bd01ef61fa192",
+   "path": "infer_old.py",
+   "reason": "removed_file",
+   "detail": null,
+   "url": "https://github.com/r2/commit/07a5d2c54ca81141164e3d9d9f0bd01ef61fa192",
+   "committed_at": "2026-06-15T00:00:00Z"
+  },
+  {
+   "id": "file:2:bf2572963e23536237aa766222a33c4d2606684f:fed65002074d5269bfd236f42a0de045:inference",
+   "type": "commit_file",
+   "repository": "me/segmentation",
+   "sha": "bf2572963e23536237aa766222a33c4d2606684f",
+   "path": "infer_old.py",
+   "reason": "removed_later",
+   "detail": "Your stored commits removed or renamed this file later, so it is not part of the project's current ML work.",
+   "url": "https://github.com/r2/commit/bf2572963e23536237aa766222a33c4d2606684f",
+   "committed_at": "2026-06-14T00:00:00Z"
+  },
+  {
+   "id": "file:2:a6ca17b3772d8cc88f1e0e19031efbdcae66b5d2:edbc9656fed5d96f9b65fe784439851d:inference",
+   "type": "commit_file",
+   "repository": "me/segmentation",
+   "sha": "a6ca17b3772d8cc88f1e0e19031efbdcae66b5d2",
+   "path": "predict.py",
+   "reason": "not_described_as_ml",
+   "detail": "Only the path (and any declared library) suggests ML work: no message of your commits to this file describes any. Names like train_*.py and data/ are used by other software too.",
+   "url": "https://github.com/r2/commit/a6ca17b3772d8cc88f1e0e19031efbdcae66b5d2",
+   "committed_at": "2026-06-13T00:00:00Z"
+  },
+  {
+   "id": "file:1:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:413e9aa8961126d20e2d90befa13e0f1:modelling",
+   "type": "commit_file",
+   "repository": "me/service",
+   "sha": "b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "path": "app/models.py",
+   "reason": "no_ml_dependency",
+   "detail": "Its nearest manifest declares dependencies, but no ML library that fits this kind of work.",
+   "url": "https://github.com/r1/commit/b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "committed_at": "2026-06-02T00:00:00Z"
+  },
+  {
+   "id": "file:7:b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade:413e9aa8961126d20e2d90befa13e0f1:modelling",
+   "type": "commit_file",
+   "repository": "me/service-fork",
+   "sha": "b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "path": "app/models.py",
+   "reason": "no_ml_dependency",
+   "detail": "Its nearest manifest declares dependencies, but no ML library that fits this kind of work.",
+   "url": "https://github.com/r7/commit/b9f85daa6f83cf02ce5c31913d1f64d3f5c8fade",
+   "committed_at": "2026-06-02T00:00:00Z"
+  }
+ ],
+ "excluded_total": 8,
+ "excluded_by_reason": {
+  "learning_material": 1,
+  "no_ml_dependency": 2,
+  "not_described_as_ml": 2,
+  "parent_metadata_uncertain": 1,
+  "removed_file": 1,
+  "removed_later": 1
+ },
+ "unclassified": [
+  {
+   "id": "unclassified:2:4bff6c0b763d0363b5e569de4ae5a28a",
+   "repository": "me/segmentation",
+   "path": "notebooks/eda.ipynb",
+   "file_kind": "notebook",
+   "reason": "notebook_not_read",
+   "detail": "A notebook you changed. TRACE does not store its cells or outputs, so it cannot say what the notebook does and does not count it.",
+   "authored_commits": 1,
+   "last_sha": "a6ca17b3772d8cc88f1e0e19031efbdcae66b5d2",
+   "last_changed_at": "2026-06-13T00:00:00Z",
+   "url": "https://github.com/r2/commit/a6ca17b3772d8cc88f1e0e19031efbdcae66b5d2"
+  }
+ ],
+ "unclassified_total": 1,
+ "unclassified_by_reason": {
+  "notebook_not_read": 1
+ },
+ "ownership": [
+  {
+   "repository": "me/captioner",
+   "is_fork": false,
+   "is_private": false,
+   "authored_paths": {
+    "modelling": 0,
+    "training": 1,
+    "evaluation": 0,
+    "data_preparation": 0,
+    "inference": 1
+   },
+   "authored_commits": 2,
+   "shared_commits_counted_elsewhere": 0,
+   "first_authored_at": "2026-06-18T00:00:00Z",
+   "last_authored_at": "2026-06-19T00:00:00Z",
+   "shared_sha_repositories": []
+  },
+  {
+   "repository": "me/no-manifest",
+   "is_fork": false,
+   "is_private": false,
+   "authored_paths": {
+    "modelling": 0,
+    "training": 0,
+    "evaluation": 1,
+    "data_preparation": 0,
+    "inference": 0
+   },
+   "authored_commits": 1,
+   "shared_commits_counted_elsewhere": 0,
+   "first_authored_at": "2026-06-21T00:00:00Z",
+   "last_authored_at": "2026-06-21T00:00:00Z",
+   "shared_sha_repositories": []
+  },
+  {
+   "repository": "me/railway",
+   "is_fork": false,
+   "is_private": true,
+   "authored_paths": {
+    "modelling": 0,
+    "training": 1,
+    "evaluation": 0,
+    "data_preparation": 0,
+    "inference": 0
+   },
+   "authored_commits": 1,
+   "shared_commits_counted_elsewhere": 0,
+   "first_authored_at": "2026-06-22T00:00:00Z",
+   "last_authored_at": "2026-06-22T00:00:00Z",
+   "shared_sha_repositories": []
+  },
+  {
+   "repository": "me/segmentation",
+   "is_fork": false,
+   "is_private": false,
+   "authored_paths": {
+    "modelling": 1,
+    "training": 3,
+    "evaluation": 1,
+    "data_preparation": 1,
+    "inference": 0
+   },
+   "authored_commits": 4,
+   "shared_commits_counted_elsewhere": 0,
+   "first_authored_at": "2026-06-10T00:00:00Z",
+   "last_authored_at": "2026-06-16T00:00:00Z",
+   "shared_sha_repositories": [
+    "me/segmentation-fork"
+   ]
+  },
+  {
+   "repository": "me/segmentation-fork",
+   "is_fork": true,
+   "is_private": false,
+   "authored_paths": {
+    "modelling": 0,
+    "training": 0,
+    "evaluation": 0,
+    "data_preparation": 0,
+    "inference": 0
+   },
+   "authored_commits": 0,
+   "shared_commits_counted_elsewhere": 1,
+   "first_authored_at": "2026-06-25T00:00:00Z",
+   "last_authored_at": "2026-06-25T00:00:00Z",
+   "shared_sha_repositories": [
+    "me/segmentation"
+   ]
+  }
+ ],
+ "limitations": [
+  "Experimental: this describes metadata, not verified ML work. Do not use it to compare, rank or summarise developers.",
+  "In one evaluation of 56 public repositories, labelled by one person, it detected 10 of 102 labelled owner-category contributions (9.8% recall). That result is about that evaluation, not ML work in general.",
+  "Only repositories you own and that GitHub showed to TRACE's sign-in (public repositories) are covered, and only default-branch commits GitHub attributes to your account within the sync window.",
+  "File contents and patches are never stored. Credit rests on the file's path, the declared library and the wording of your commit messages; a message can be wrong, and TRACE cannot check it.",
+  "Genuine ML work with messages that name no ML term, or with file names no rule knows, is missed.",
+  "A retyped tutorial or a copy with a new history looks like original work, unless its repository or directory name says so. For this reason no signal is rated strong.",
+  "Without a manifest that lists dependencies (none, or only setup.py), a signal is at most limited.",
+  "A library such as Transformers can run or fine-tune a model. Only your commit messages show which.",
+  "Files that commits TRACE does not store removed still count.",
+  "Work in a repository's first commit is not counted: TRACE cannot tell a first commit from an incomplete record.",
+  "Notebooks are listed but not read or counted. Deployment, and calls to hosted model APIs, are not assessed.",
+  "Strength describes how well the records support a signal. It is not a skill or seniority rating."
+ ],
+ "experimental": true
+}

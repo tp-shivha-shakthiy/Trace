@@ -1,0 +1,239 @@
+{
+ "developer": "me",
+ "rules_version": "m2.6-backend-5",
+ "assessment_status": "not_available",
+ "provisional": false,
+ "sync": {
+  "state": "succeeded",
+  "job_id": "job",
+  "created_at": "2026-06-01T00:00:00Z",
+  "finished_at": "2026-06-01T00:00:00Z",
+  "deep_incomplete": false,
+  "paused_reason": null,
+  "provisional": false
+ },
+ "period": {
+  "start": null,
+  "end": null,
+  "history_days": 365
+ },
+ "coverage": [],
+ "signals": [
+  {
+   "key": "frameworks",
+   "title": "Backend frameworks and technologies",
+   "strength": null,
+   "level": null,
+   "summary": "No recognised backend technologies in the current manifests.",
+   "why": "Technologies come from dependencies declared in your repositories' current manifests. Each technology is labelled on its own: observed (declared only), in a manifest you edited (you changed the manifest that declares it, not necessarily this dependency), or corroborated usage (you authored a file that follows a convention specific to that technology, in the manifest's own scope). This signal has no overall level.",
+   "metrics": {
+    "technologies": 0,
+    "corroborated": 0,
+    "authored_manifest_change": 0,
+    "observed_only": 0
+   },
+   "period": {
+    "start": null,
+    "end": null
+   },
+   "evidence_ids": [],
+   "evidence_total": 0,
+   "corroboration_ids": [],
+   "streams": [
+    "manifests",
+    "changed_files",
+    "commits"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Proficiency or depth with any technology.",
+    "Who added a dependency (manifest patches are not stored).",
+    "Whether a declared dependency is actually imported or used."
+   ]
+  },
+  {
+   "key": "api",
+   "title": "API implementation",
+   "strength": "insufficient",
+   "level": null,
+   "summary": "No qualifying authored changes in the stored records. This is not evidence that you lack this ability: it may sit in repositories, branches or periods TRACE does not cover.",
+   "why": "No authored, non-merge commit changed a file matching this category's path conventions in the covered data. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 0,
+    "distinct_commits": 0,
+    "repositories": 0,
+    "dependency_supported_paths": 0,
+    "independent_moderate_repositories": 0
+   },
+   "period": {
+    "start": null,
+    "end": null
+   },
+   "evidence_ids": [],
+   "evidence_total": 0,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "API design quality, correctness or scale.",
+    "What the code does: file contents and patches are not stored; classification uses path conventions only.",
+    "Work outside the covered repositories, branches and period."
+   ]
+  },
+  {
+   "key": "persistence",
+   "title": "Database and persistence implementation",
+   "strength": "insufficient",
+   "level": null,
+   "summary": "No qualifying authored changes in the stored records. This is not evidence that you lack this ability: it may sit in repositories, branches or periods TRACE does not cover.",
+   "why": "No authored, non-merge commit changed a file matching this category's path conventions in the covered data. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 0,
+    "distinct_commits": 0,
+    "repositories": 0,
+    "dependency_supported_paths": 0,
+    "independent_moderate_repositories": 0
+   },
+   "period": {
+    "start": null,
+    "end": null
+   },
+   "evidence_ids": [],
+   "evidence_total": 0,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Database design quality, data volume or query performance.",
+    "Which database is used in production.",
+    "What the code does: classification uses path conventions only."
+   ]
+  },
+  {
+   "key": "testing",
+   "title": "Backend testing",
+   "strength": "insufficient",
+   "level": null,
+   "summary": "No qualifying authored changes in the stored records. This is not evidence that you lack this ability: it may sit in repositories, branches or periods TRACE does not cover.",
+   "why": "No authored, non-merge commit changed a file matching this category's path conventions in the covered data. Strength describes how well the stored records support the signal, not skill or seniority.",
+   "metrics": {
+    "distinct_paths": 0,
+    "distinct_commits": 0,
+    "repositories": 0,
+    "dependency_supported_paths": 0,
+    "independent_moderate_repositories": 0
+   },
+   "period": {
+    "start": null,
+    "end": null
+   },
+   "evidence_ids": [],
+   "evidence_total": 0,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files",
+    "manifests"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Test quality, coverage or whether tests pass.",
+    "Whether the tests exercise backend behaviour: path conventions only."
+   ]
+  },
+  {
+   "key": "pull_requests",
+   "title": "Pull requests and reviews",
+   "strength": null,
+   "level": null,
+   "summary": "No authored pull requests or submitted reviews are stored.",
+   "why": "A pull request is linked to backend work only when it contains a qualifying commit of yours in the same repository: its head, or a commit its recorded merge commit brought in. A merged linked pull request corroborates that implementation evidence but never raises its strength on its own. Reviews are listed as reviewed work and never count as implementation.",
+   "metrics": {
+    "authored_linked": 0,
+    "authored_merged_linked": 0,
+    "authored_relevance_unknown": 0,
+    "reviews_submitted": 0
+   },
+   "period": {
+    "start": null,
+    "end": null
+   },
+   "evidence_ids": [],
+   "evidence_total": 0,
+   "corroboration_ids": [],
+   "streams": [
+    "pulls",
+    "reviews",
+    "commits"
+   ],
+   "caveats": [
+    {
+     "stream": "pulls",
+     "repository": "me/service",
+     "issue": "capped"
+    }
+   ],
+   "cannot_infer": [
+    "Which files a pull request changed (pull-request files are not ingested).",
+    "Backend relevance of pull requests you reviewed (other authors' commits are not ingested).",
+    "Review depth or content (review text is never stored)."
+   ]
+  },
+  {
+   "key": "ownership",
+   "title": "Contribution ownership and attribution",
+   "strength": null,
+   "level": null,
+   "summary": "No authored backend paths in the stored records.",
+   "why": "TRACE lists only commits GitHub attributes to your account (and whose author id matches yours). Repository-wide facts such as languages, topics and other people's work are never attributed to you.",
+   "metrics": {
+    "repositories": 0
+   },
+   "period": {
+    "start": null,
+    "end": null
+   },
+   "evidence_ids": [],
+   "evidence_total": 0,
+   "corroboration_ids": [],
+   "streams": [
+    "commits",
+    "changed_files"
+   ],
+   "caveats": [],
+   "cannot_infer": [
+    "Your share of a repository: other contributors' commits are not ingested.",
+    "Whether you designed or maintain a component."
+   ]
+  }
+ ],
+ "technologies": [],
+ "evidence": [],
+ "excluded": [],
+ "excluded_total": 0,
+ "excluded_by_reason": {},
+ "unclassified": [],
+ "unclassified_total": 0,
+ "unclassified_by_reason": {},
+ "ownership": [],
+ "limitations": [
+  "Only repositories you own and that GitHub showed to TRACE's sign-in (public repositories) are covered; work in other repositories is not.",
+  "Only default-branch commits GitHub attributes to your account, within the sync window and per-repository budgets, are stored.",
+  "File contents and patches are never stored: categories come from path conventions, which can mislead (e.g. models.py in a non-database project).",
+  "Generic conventions (api/, apis/, handlers/ and models/ directories, models.py, .graphql, .sql and .proto files) count only when the file's nearest manifest declares a matching dependency, so projects whose manifests list no dependencies (Gradle, Gemfile) lose that evidence.",
+  "Unclassified files are listed only for server entry points beside a web framework and for backend/ or server/ directories. Other files no rule recognises (e.g. app/services/) are not listed, even in a backend project.",
+  "Pull-request files are not ingested. Squash-merged and rebase-merged pull requests, and those whose history was rewritten, do not link to your commits; an unmerged one links only by its head commit.",
+  "Gemfile, Gradle and other presence-only manifests list no dependencies, so their frameworks cannot be detected.",
+  "Co-authored-by trailers are ignored; commits whose author GitHub could not link to your account are excluded.",
+  "A merge commit whose parent list was recorded incompletely may look like a normal commit; TRACE cannot detect that.",
+  "Strength describes how well the records support a signal. It is not a skill or seniority rating."
+ ]
+}
