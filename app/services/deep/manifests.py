@@ -94,6 +94,12 @@ class RepositoryManifestIngestor:
             return
         state = await self.base._state()
         if head == state.manifests_head_sha and not await self._needs_reparse():
+            if run.signals is not None:
+                async with run.session_factory() as session, session.begin():
+                    await self.base._lock_state(session)
+                    await run.signals.confirm_check(
+                        session, self.repo.repository_id, head
+                    )
             return
         try:
             entries, truncated = await run.api.get_tree(self.repo.full_name, head)
@@ -118,6 +124,7 @@ class RepositoryManifestIngestor:
         await self._finish(
             head,
             {path for _, path, _, _ in matched},
+            entries,
             truncated=truncated,
             capped=len(matched) > MAX_MANIFESTS_PER_REPOSITORY,
         )
@@ -291,7 +298,13 @@ class RepositoryManifestIngestor:
             )
 
     async def _finish(
-        self, head: str, paths: set[str], *, truncated: bool, capped: bool
+        self,
+        head: str,
+        paths: set[str],
+        entries: list[Any],
+        *,
+        truncated: bool,
+        capped: bool,
     ) -> None:
         run = self.run
         async with run.session_factory() as session, session.begin():
@@ -318,6 +331,11 @@ class RepositoryManifestIngestor:
                 if capped
                 else None
             )
+            if run.signals is not None and not truncated:
+                # With the head, so the two never disagree after a crash.
+                await run.signals.compare(
+                    session, self.repo.repository_id, head, entries
+                )
 
     async def _failed(self, exc: DeepUnavailable) -> None:
         async with self.run.session_factory() as session, session.begin():

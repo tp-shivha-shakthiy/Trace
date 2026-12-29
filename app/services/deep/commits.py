@@ -84,6 +84,7 @@ from app.services.deep.pulls import RepositoryPullIngestor
 
 # Re-exported: raised by RunContext.check_deadline and by the rate budget.
 from app.services.deep.rate_budget import SliceEnd as SliceEnd
+from app.services.deep.signal_store import CommitScan, SignalStore
 
 logger = logging.getLogger("trace.deep.commits")
 
@@ -211,6 +212,8 @@ class RunContext:
     pull_budget: int = 500
     # The developer's GitHub id: only their own PR descriptions are stored.
     developer_github_id: int | None = None
+    # Code signals (M2.10); None while CODE_SIGNALS_ENABLED is false.
+    signals: SignalStore | None = None
 
     def check_deadline(self) -> None:
         if self.deadline_passed():
@@ -740,6 +743,8 @@ class RepositoryCommitIngestor:
                 ).first()
             if row is None:
                 return
+            if run.signals is not None and run.signals.needs_new_slice():
+                raise SliceEnd()
             try:
                 await self._ingest_commit_files(row.id, row.sha)
             except FileBudgetExhausted:
@@ -782,8 +787,14 @@ class RepositoryCommitIngestor:
             return
         files = parse_changed_files(raw_files)
         ceiling = truncated or len(raw_files) >= COMMIT_FILES_CEILING
+        # Before the write, so that no lock is held while scanning.
+        scan = (
+            await run.signals.scan(self.repo.repository_id, raw_files)
+            if run.signals is not None
+            else None
+        )
         exhausted = await self._write_commit_files(
-            commit_id, body, files, ceiling=ceiling
+            commit_id, body, files, ceiling=ceiling, scan=scan
         )
         if exhausted:
             raise FileBudgetExhausted()
@@ -796,6 +807,7 @@ class RepositoryCommitIngestor:
         *,
         ceiling: bool = False,
         error: DeepUnavailable | None = None,
+        scan: CommitScan | None = None,
     ) -> bool:
         """Write one commit's detail and files atomically, or nothing.
 
@@ -871,6 +883,10 @@ class RepositoryCommitIngestor:
                 commit.files_expected = stored
             commit.files_stored = stored
             commit.files_excluded_count = None
+            if scan is not None:
+                await run.signals.save(
+                    session, self.repo.repository_id, commit.id, scan
+                )
             return False
 
     def _settle_files(self, commit: Commit, status: str, reason: str | None) -> None:
@@ -997,6 +1013,8 @@ class RepositoryCommitIngestor:
                 state.run_commits_used = 0
                 state.run_file_rows_used = 0
                 state.run_pulls_used = 0
+            if self.run.signals is not None:
+                await self.run.signals.forget_check(session, self.repo.repository_id)
 
     async def _finish_pass(self) -> None:
         run = self.run

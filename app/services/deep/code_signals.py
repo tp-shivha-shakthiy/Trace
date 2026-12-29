@@ -3,7 +3,7 @@
 Input: the text of one file's patch, as GitHub's commit detail sends it.
 Output: codes from the fixed list ``CODES`` ("backward", "i:torch"), never a
 name, string or line of the source. Nothing here stores, logs or raises
-anything that contains patch text. Not connected to ingestion yet (M2.10).
+anything that contains patch text.
 
 A code says what the lines appear to use. It does not say that the code ran,
 works, or is original.
@@ -16,6 +16,8 @@ neighbours of a token. ``Scan.operations`` counts those visits and looks, and
 the tests check that it grows linearly. The limits below cap the input. Neither
 bounds the time, which depends on the machine, and running this in a thread does
 not free the interpreter lock.
+
+``signal_store`` runs this during deep sync, when code signals are enabled.
 """
 
 from __future__ import annotations
@@ -589,31 +591,52 @@ def extract(patch: str | None, additions: int | None = None) -> FileSignals:
     return FileSignals(STATUS_EXTRACTED, tuple(sorted(Scan(lines).codes)))
 
 
-def extract_commit(files: Iterable[PatchedFile]) -> dict[str, FileSignals]:
-    """Signals of a commit's eligible files, within the commit's limits.
+def extract_file(patch: str | None, additions: int | None) -> FileSignals:
+    """``extract``, but a file that fails is reported as failed, without the
+    error, whose text could quote the source."""
+    try:
+        return extract(patch, additions)
+    except Exception:  # noqa: BLE001 - a patch must never stop its commit
+        return FileSignals(STATUS_FAILED)
 
-    Never raises for a file: one that fails is reported as failed, without the
-    error, whose text could quote the source.
-    """
+
+class CommitBudget:
+    """What one commit's files may add up to."""
+
+    def __init__(self) -> None:
+        self._files = self._lines = self._chars = 0
+
+    @staticmethod
+    def _size(patch: str | None) -> tuple[int, int]:
+        return (patch.count("\n+") + 1, len(patch)) if patch else (0, 0)
+
+    def admits(self, patch: str | None) -> bool:
+        """Whether the next file still fits. Counts it as one file."""
+        lines, chars = self._size(patch)
+        self._files += 1
+        return (
+            self._files <= MAX_COMMIT_FILES
+            and self._lines + lines <= MAX_COMMIT_LINES
+            and self._chars + chars <= MAX_COMMIT_CHARS
+        )
+
+    def charge(self, patch: str | None) -> None:
+        lines, chars = self._size(patch)
+        self._lines += lines
+        self._chars += chars
+
+
+def extract_commit(files: Iterable[PatchedFile]) -> dict[str, FileSignals]:
+    """Signals of a commit's eligible files, within the commit's limits."""
     found: dict[str, FileSignals] = {}
-    lines_used = chars_used = 0
+    budget = CommitBudget()
     for path, patch, additions in files:
         if not eligible(path):
             continue
-        lines = patch.count("\n+") + 1 if patch else 0
-        chars = len(patch) if patch else 0
-        if (
-            len(found) >= MAX_COMMIT_FILES
-            or lines_used + lines > MAX_COMMIT_LINES
-            or chars_used + chars > MAX_COMMIT_CHARS
-        ):
+        if not budget.admits(patch):
             found[path] = FileSignals(STATUS_BUDGET)
             continue
-        try:
-            found[path] = extract(patch, additions)
-        except Exception:  # noqa: BLE001 - a patch must never stop its commit
-            found[path] = FileSignals(STATUS_FAILED)
+        found[path] = extract_file(patch, additions)
         if found[path].status == STATUS_EXTRACTED:
-            lines_used += lines
-            chars_used += chars
+            budget.charge(patch)
     return found

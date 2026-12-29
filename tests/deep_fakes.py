@@ -189,6 +189,8 @@ class FakeGitHub:
     # sha -> number of changed files reported by the detail
     files: dict[str, int] = field(default_factory=dict)
     default_files: int = 0
+    # sha -> the exact `files` entries of its detail (instead of `files`)
+    patched: dict[str, list[dict]] = field(default_factory=dict)
     # GitHub lists at most this many files of a commit; raise it to simulate
     # GitHub linking past its documented ceiling.
     file_ceiling: int = 3000
@@ -355,6 +357,10 @@ class FakeGitHub:
                     return self._json({"message": "Git Repository is empty."}, 409)
                 return httpx.Response(200, text=head, headers=self._headers())
             for commit in commits:
+                if commit["sha"] == ref and ref in self.patched:
+                    return self._json(
+                        {**commit, "stats": {}, "files": self.patched[ref]}
+                    )
                 if commit["sha"] == ref:
                     listed = min(
                         self.files.get(ref, self.default_files), self.file_ceiling

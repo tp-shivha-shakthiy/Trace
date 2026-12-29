@@ -16,6 +16,7 @@ from app.errors import GitHubApiError
 from app.models import (
     Commit,
     CommitFile,
+    CommitFileSignals,
     Developer,
     IngestionCoverageInterval,
     ManifestDependency,
@@ -38,6 +39,7 @@ from app.services.deep.service import (
     DeepSyncService,
 )
 from sqlalchemy import func, select, text, update
+from sqlalchemy.orm import undefer
 from tests.conftest import TEST_DATABASE_URL
 from tests.deep_fakes import (
     GITHUB_ID,
@@ -216,9 +218,9 @@ async def _assert_counters_match(session_factory, owner_id: int) -> None:
         usage = {
             u.repository_id: u
             for u in await session.scalars(
-                select(RepositoryStorageUsage).where(
-                    RepositoryStorageUsage.owner_id == owner_id
-                )
+                select(RepositoryStorageUsage)
+                .where(RepositoryStorageUsage.owner_id == owner_id)
+                .options(undefer(RepositoryStorageUsage.code_signals_rows))
             )
         }
         commits = dict(
@@ -287,6 +289,7 @@ async def _assert_counters_match(session_factory, owner_id: int) -> None:
             (PullRequestReview, "pull_request_reviews_rows"),
             (RepositoryManifest, "manifests_rows"),
             (ManifestDependency, "manifest_dependency_rows"),
+            (CommitFileSignals, "code_signals_rows"),
         ):
             pull_counts[column] = dict(
                 (

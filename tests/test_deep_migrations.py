@@ -1,4 +1,4 @@
-"""Revisions 0004-0008 (M1.5 deep ingestion), on disposable databases.
+"""Revisions 0004-0009 (deep ingestion), on disposable databases.
 
 Upgrade with existing data, re-run on an adopted database, refusal of a
 conflicting pre-existing object (nothing changes), irreversibility and
@@ -15,6 +15,7 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.util import CommandError
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -90,7 +91,7 @@ def test_upgrade_from_0003_with_data_keeps_rows_and_marks_jobs_profile(engine):
 
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0008"
+    assert _revision(engine) == "0009"
     with engine.connect() as conn:
         job = conn.execute(
             text(
@@ -178,7 +179,7 @@ def test_downgrade_is_refused_and_data_kept(engine, target):
     with pytest.raises(CommandError, match="irreversible"):
         command.downgrade(_config(), target)
 
-    assert _revision(engine) == "0008"
+    assert _revision(engine) == "0009"
     assert DEEP_TABLES <= set(inspect(engine).get_table_names())
     assert "commit_files" in inspect(engine).get_table_names()
 
@@ -350,7 +351,7 @@ def test_0006_upgrade_from_0005_keeps_rows_and_adds_defaults(engine):
 
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0008"
+    assert _revision(engine) == "0009"
     with engine.connect() as conn:
         usage = conn.execute(
             text("SELECT commits_rows, commit_files_rows FROM repository_storage_usage")
@@ -412,7 +413,7 @@ def test_rerunning_0006_on_an_adopted_database_is_harmless(engine):
     command.stamp(_config(), "0005")
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0008"
+    assert _revision(engine) == "0009"
     assert _relation_oids(engine) == before
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM commit_files")).scalar() == 1
@@ -460,7 +461,7 @@ def test_0006_release_inserts_still_work_after_0007(engine):
     command.upgrade(_config(), "0006")
     _seed_m1(engine)
     command.upgrade(_config(), "head")
-    assert _revision(engine) == "0008"
+    assert _revision(engine) == "0009"
     with engine.begin() as conn:
         dev, repo, _ = _seed_commit(conn)
         conn.execute(
@@ -504,7 +505,7 @@ def test_rerunning_0007_on_an_adopted_database_is_harmless(engine):
     command.stamp(_config(), "0006")
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0008"
+    assert _revision(engine) == "0009"
     assert _relation_oids(engine) == before
 
 
@@ -581,7 +582,7 @@ def test_rerunning_0008_on_an_adopted_database_is_harmless(engine):
     command.stamp(_config(), "0007")
     command.upgrade(_config(), "head")
 
-    assert _revision(engine) == "0008"
+    assert _revision(engine) == "0009"
     assert _relation_oids(engine) == before
     command.check(_config())
 
@@ -601,3 +602,182 @@ def test_conflicting_manifests_table_is_refused_and_nothing_changes(engine):
 
     assert _revision(engine) == "0007"
     assert "manifest_dependencies" not in inspect(engine).get_table_names()
+
+
+# --- 0009: code signals -----------------------------------------------------------
+
+
+def _seed_file(conn) -> tuple[int, int, int]:
+    dev, repo, commit = _seed_commit(conn)
+    file_id = conn.execute(
+        text(
+            "INSERT INTO commit_files (owner_id, repository_id, commit_id, path, "
+            "status, patch_available) VALUES (:d, :r, :c, 'a.py', 'added', true) "
+            "RETURNING id"
+        ),
+        {"d": dev, "r": repo, "c": commit},
+    ).scalar_one()
+    return dev, repo, file_id
+
+
+def test_0009_keeps_rows_and_0008_release_inserts_still_work(engine):
+    """Data from before stays; the previous release names no new column."""
+    command.upgrade(_config(), "0008")
+    _seed_m1(engine)
+    with engine.begin() as conn:
+        dev, repo, file_id = _seed_file(conn)
+    command.upgrade(_config(), "head")
+    assert _revision(engine) == "0009"
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT id, path FROM commit_files")).all() == [
+            (file_id, "a.py")
+        ]
+        conn.execute(
+            text(
+                "INSERT INTO repository_sync_state (owner_id, repository_id, "
+                "commits_status, commits_backfill_done, run_commits_used, "
+                "run_file_rows_used, pulls_status, run_pulls_used, "
+                "manifests_status) "
+                "VALUES (:d, :r, 'never', false, 0, 0, 'never', 0, 'never')"
+            ),
+            {"d": dev, "r": repo},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO repository_storage_usage (owner_id, repository_id, "
+                "commits_rows, coverage_interval_rows, text_bytes, "
+                "commit_files_rows, pull_requests_rows, pull_request_heads_rows, "
+                "pull_request_reviews_rows, manifests_rows, "
+                "manifest_dependency_rows) "
+                "VALUES (:d, :r, 1, 0, 0, 1, 0, 0, 0, 0, 0)"
+            ),
+            {"d": dev, "r": repo},
+        )
+        state = conn.execute(
+            text(
+                "SELECT signals_head_sha, signals_checked_at, code_signals_rows "
+                "FROM repository_sync_state, repository_storage_usage"
+            )
+        ).one()
+        job = conn.execute(
+            text("SELECT signals_charged_ms, signals_stopped_reason FROM sync_jobs")
+        ).one()
+    assert tuple(state) == (None, None, 0) and tuple(job) == (None, None)
+    command.check(_config())
+
+
+def test_rerunning_0009_on_an_adopted_database_is_harmless(engine):
+    command.upgrade(_config(), "head")
+    _seed_m1(engine)
+    before = _relation_oids(engine)
+
+    command.stamp(_config(), "0008")
+    command.upgrade(_config(), "head")
+
+    assert _revision(engine) == "0009"
+    assert _relation_oids(engine) == before
+    command.check(_config())
+
+
+@pytest.mark.parametrize(
+    ("conflict", "message"),
+    [
+        (
+            "CREATE TABLE commit_file_signals (commit_file_id bigint, source text)",
+            "0009 refused: table commit_file_signals",
+        ),
+        (
+            "ALTER TABLE sync_jobs ADD COLUMN signals_charged_ms text",
+            "0009 refused: sync_jobs.signals_charged_ms",
+        ),
+        (
+            "ALTER TABLE commit_files ADD CONSTRAINT "
+            "uq_commit_files_id_owner_repository UNIQUE (id)",
+            "0009 refused: uq_commit_files_id_owner_repository",
+        ),
+    ],
+)
+def test_0009_refuses_a_conflicting_object_and_changes_nothing(
+    engine, conflict, message
+):
+    command.upgrade(_config(), "0008")
+    with engine.begin() as conn:
+        conn.execute(text(conflict))
+
+    with pytest.raises(CommandError, match=message):
+        command.upgrade(_config(), "head")
+
+    assert _revision(engine) == "0008"
+    columns = {c["name"] for c in inspect(engine).get_columns("repository_sync_state")}
+    assert not {"signals_head_sha", "signals_checked_at"} & columns
+
+
+def test_0009_gives_up_when_the_table_stays_locked(engine, monkeypatch):
+    """It waits for lock_timeout at most, and leaves the database at 0008."""
+    command.upgrade(_config(), "0008")
+    from alembic.script import ScriptDirectory
+
+    module = ScriptDirectory.from_config(_config()).get_revision("0009").module
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    assert "SET LOCAL lock_timeout" in source and module.LOCK_TIMEOUT == "10s"
+    with engine.connect() as holder:
+        holder.execute(text("LOCK TABLE commit_files IN ACCESS SHARE MODE"))
+        with engine.connect() as conn, pytest.raises(Exception, match="lock timeout"):
+            conn.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            conn.execute(
+                text("ALTER TABLE commit_files ADD CONSTRAINT x UNIQUE (id, owner_id)")
+            )
+    assert _revision(engine) == "0008"
+
+
+def test_which_builds_accept_a_database_at_0009(engine, tmp_path):
+    """Rollback: a build that has 0009 is current; one from before is not."""
+    import shutil
+
+    from alembic.script import ScriptDirectory
+    from app.schema_version import MIGRATIONS_DIR, SchemaState, classify
+
+    command.upgrade(_config(), "head")
+    current = (_revision(engine),)
+    script = ScriptDirectory(str(MIGRATIONS_DIR))
+    assert classify(current, script).state is SchemaState.CURRENT
+
+    older = tmp_path / "migrations"
+    shutil.copytree(
+        MIGRATIONS_DIR, older, ignore=shutil.ignore_patterns("*_0009_*", "__pycache__")
+    )
+    before = classify(current, ScriptDirectory(str(older)))
+    assert before.state is SchemaState.UNRECOGNIZED
+    assert before.expected == ("0008",)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        "(:f, :d + 1, :r, 1, 'extracted', '{}', NULL)",  # another owner
+        "(:f, :d, :r + 1, 1, 'extracted', '{}', NULL)",  # another repository
+        "(:f + 1, :d, :r, 1, 'extracted', '{}', NULL)",  # no such file
+        "(:f, :d, :r, 1, 'unknown', '{}', NULL)",
+        "(:f, :d, :r, 1, 'failed', '{backward}', NULL)",
+        "(:f, :d, :r, 1, 'extracted', '{}', 'current')",
+    ],
+)
+def test_inconsistent_signal_rows_are_rejected(engine, values):
+    command.upgrade(_config(), "head")
+    _seed_m1(engine)
+    insert = (
+        "INSERT INTO commit_file_signals (commit_file_id, owner_id, repository_id, "
+        "extractor_version, status, codes, head_state) VALUES "
+    )
+    with engine.begin() as conn:
+        dev, repo, file_id = _seed_file(conn)
+        params = {"f": file_id, "d": dev, "r": repo}
+    with pytest.raises(IntegrityError), engine.begin() as conn:
+        conn.execute(text(insert + values), params)
+    with engine.begin() as conn:
+        conn.execute(
+            text(insert + "(:f, :d, :r, 1, 'extracted', '{backward}', 'same')"), params
+        )
+        conn.execute(text("DELETE FROM commits"))
+        left = conn.execute(text("SELECT count(*) FROM commit_file_signals")).scalar()
+    assert left == 0
