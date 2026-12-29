@@ -47,6 +47,7 @@ from app.services.deep.github_api import (
 )
 from app.services.deep.rate_budget import BudgetRegistry, RatePause
 from app.services.deep.selection import apply_selection, build_inventory
+from app.services.deep.signal_store import SignalStore, slice_reserve
 from app.services.ingestion import IngestionService
 
 logger = logging.getLogger("trace.deep")
@@ -153,6 +154,18 @@ class DeepSyncService:
             pull_budget=settings.deep_pulls_per_repo_run,
             developer_github_id=owner.github_id,
             deadline_passed=lambda: self._monotonic() >= slice_end,
+            signals=(
+                SignalStore(
+                    self._session_factory,
+                    job_id=job_id,
+                    owner_id=owner.id,
+                    now=now,
+                    time_left=lambda: slice_end - self._monotonic(),
+                    reserve=slice_reserve(slice_seconds),
+                )
+                if settings.code_signals_enabled
+                else None
+            ),
         )
         try:
             await api.prime()

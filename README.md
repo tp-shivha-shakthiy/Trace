@@ -513,7 +513,9 @@ running throughout.
   revision, or restore a Neon branch / point in time.
 - **Failed release**: a failed migration changed nothing; a failed deploy
   leaves the previous version serving on the migrated schema. Fix, then re-run
-  the workflow (`upgrade head` is then a no-op).
+  the workflow (`upgrade head` is then a no-op). If the previous version restarts
+  meanwhile, `/health` reports `unrecognized` (503) although it works: see
+  [recovery for `0009`](docs/m2_10_code_signals.md#rollback-and-a-deploy-that-fails-after-migration-0009).
 
 ### Render notes
 

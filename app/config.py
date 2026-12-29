@@ -173,6 +173,11 @@ class Settings(BaseSettings):
     deep_detail_max_attempts: int = 3
     deep_detail_retry_days: int = 7
 
+    # M2.10 code signals: deep sync also scans the Python patches it receives
+    # and stores codes (never source). Off: nothing is scanned, read or
+    # written. See the activation gate in docs/m2_10_code_signals.md first.
+    code_signals_enabled: bool = False
+
     # Number of background ingestion workers pulling from the in-process queue.
     sync_worker_concurrency: int = 2
     # A sync running longer is cancelled and marked failed (rolled back).
