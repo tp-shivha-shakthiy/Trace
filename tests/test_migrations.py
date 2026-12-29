@@ -46,12 +46,15 @@ APP_TABLES = {
     # M1.5.4 manifests (0008)
     "repository_manifests",
     "manifest_dependencies",
+    # M2.10 code signals (0009)
+    "commit_file_signals",
 }
 
-HEAD = "0008"
+HEAD = "0009"
 
 PRIMARY_KEYS = {table: ["id"] for table in APP_TABLES}
 PRIMARY_KEYS["repository_storage_usage"] = ["repository_id", "owner_id"]
+PRIMARY_KEYS["commit_file_signals"] = ["commit_file_id"]
 
 # (table, name) -> columns. Must be real UNIQUE constraints, not bare indexes.
 UNIQUE_CONSTRAINTS = {
@@ -105,6 +108,11 @@ UNIQUE_CONSTRAINTS = {
         "owner_id",
         "pull_request_id",
         "github_id",
+    ],
+    ("commit_files", "uq_commit_files_id_owner_repository"): [
+        "id",
+        "owner_id",
+        "repository_id",
     ],
     ("repository_manifests", "uq_repository_manifests_path_blob"): [
         "owner_id",
@@ -176,6 +184,10 @@ INDEXES = {
     ("repository_manifests", "uq_repository_manifests_current_path"): (
         ["owner_id", "repository_id", "path"],
         True,
+    ),
+    ("commit_file_signals", "ix_commit_file_signals_repository"): (
+        ["owner_id", "repository_id"],
+        False,
     ),
     ("manifest_dependencies", "ix_manifest_dependencies_name"): (
         ["owner_id", "ecosystem", "name"],
@@ -303,6 +315,19 @@ DEEP_FOREIGN_KEYS = {
             "manifest_dependencies",
         )
     },
+    ("commit_file_signals", "commit_file_signals_owner_id_fkey"): (
+        ["owner_id"],
+        "developers",
+        ["id"],
+        "CASCADE",
+    ),
+    # A signal's owner and repository are its file's.
+    ("commit_file_signals", "fk_commit_file_signals_file"): (
+        ["commit_file_id", "owner_id", "repository_id"],
+        "commit_files",
+        ["id", "owner_id", "repository_id"],
+        "CASCADE",
+    ),
     # A dependency's owner and repository are its manifest's.
     ("manifest_dependencies", "fk_manifest_dependencies_manifest"): (
         ["manifest_id", "owner_id", "repository_id"],
@@ -385,6 +410,7 @@ SERVER_DEFAULTS = {
     ("repository_sync_state", "manifests_status"): "'never'::character varying",
     ("repository_storage_usage", "manifests_rows"): "0",
     ("repository_storage_usage", "manifest_dependency_rows"): "0",
+    ("repository_storage_usage", "code_signals_rows"): "0",
     **{
         (table, column): default
         for table in (

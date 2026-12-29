@@ -248,6 +248,7 @@ class SyncJob(Base):
             postgresql_where=text("kind = 'deep' AND status IN ('queued', 'running')"),
         ),
         CheckConstraint("kind IN ('profile', 'deep')", name="ck_sync_jobs_kind"),
+        CheckConstraint("signals_charged_ms >= 0", name="ck_sync_jobs_signals_charged"),
     )
 
     id: Mapped[str] = mapped_column(
@@ -323,6 +324,17 @@ class SyncJob(Base):
     pull_reviews_stored: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Manifest blobs parsed (or recorded unparsed) by the job (revision 0008).
     manifests_ingested: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Code signals (revision 0009), written only while they are enabled, and
+    # deferred so that nothing reads them otherwise. Scanning time charged to
+    # the job: all it has left before a scan, corrected after it, so a crash
+    # leaves too much charged, never too little. And why it stopped scanning:
+    # job_budget | slow_file | unfinished_scan (a scan is running, or was cut).
+    signals_charged_ms: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, deferred=True
+    )
+    signals_stopped_reason: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, deferred=True
+    )
     # True when a succeeded deep job left work undone (cap, unavailable data,
     # pending details); NULL until the job succeeds.
     deep_incomplete: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
@@ -432,6 +444,10 @@ class RepositorySyncState(Base, TimestampMixin):
             "'empty', 'error')",
             name="ck_repository_sync_state_manifests_status",
         ),
+        CheckConstraint(
+            "signals_checked_at IS NULL OR signals_head_sha IS NOT NULL",
+            name="ck_repository_sync_state_signals_checked",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -531,6 +547,17 @@ class RepositorySyncState(Base, TimestampMixin):
     manifests_head_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
     manifests_coverage_reason: Mapped[str | None] = mapped_column(
         String(32), nullable=True
+    )
+
+    # Code signals (revision 0009), like the job's. The head whose tree the
+    # stored signals were compared with, and when that was last confirmed;
+    # NULL while a pass is running or after it could not compare. The states
+    # hold only if checked_at is set and signals_head_sha = manifests_head_sha.
+    signals_head_sha: Mapped[str | None] = mapped_column(
+        String(40), nullable=True, deferred=True
+    )
+    signals_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, deferred=True
     )
 
     # Outcome of the last pass (architecture §9.1 pass_complete).
@@ -729,6 +756,13 @@ class CommitFile(Base):
         UniqueConstraint(
             "owner_id", "commit_id", "path_md5", name="uq_commit_files_commit_path"
         ),
+        # Target of commit_file_signals' ownership foreign key.
+        UniqueConstraint(
+            "id",
+            "owner_id",
+            "repository_id",
+            name="uq_commit_files_id_owner_repository",
+        ),
         ForeignKeyConstraint(
             ["commit_id", "owner_id", "repository_id"],
             ["commits.id", "commits.owner_id", "commits.repository_id"],
@@ -778,6 +812,62 @@ class CommitFile(Base):
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+HEAD_SAME = "same"
+HEAD_CHANGED = "changed"
+HEAD_MOVED = "moved"
+HEAD_NOT_PRESENT = "not_present"
+
+
+class CommitFileSignals(Base):
+    """What the code signal scanner found in the lines a commit added to a file.
+
+    Codes from the scanner's fixed list, never patch text. No row: the file was
+    never scanned (not eligible, ingested before scanning was enabled, or the
+    row could not be saved). Removed only with its file row.
+    """
+
+    __tablename__ = "commit_file_signals"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["commit_file_id", "owner_id", "repository_id"],
+            ["commit_files.id", "commit_files.owner_id", "commit_files.repository_id"],
+            ondelete="CASCADE",
+            name="fk_commit_file_signals_file",
+        ),
+        Index("ix_commit_file_signals_repository", "owner_id", "repository_id"),
+        CheckConstraint(
+            "status IN ('extracted', 'no_patch', 'incomplete_patch', 'oversized', "
+            "'budget_skipped', 'failed')",
+            name="ck_commit_file_signals_status",
+        ),
+        CheckConstraint(
+            "status = 'extracted' OR cardinality(codes) = 0",
+            name="ck_commit_file_signals_codes",
+        ),
+        CheckConstraint(
+            "head_state IS NULL OR head_state IN "
+            "('same', 'changed', 'moved', 'not_present')",
+            name="ck_commit_file_signals_head_state",
+        ),
+    )
+
+    commit_file_id: Mapped[int] = mapped_column(
+        BigInteger, primary_key=True, autoincrement=False
+    )
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("developers.id", ondelete="CASCADE"), nullable=False
+    )
+    repository_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    extractor_version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    codes: Mapped[list[str]] = mapped_column(ARRAY(String(64)), nullable=False)
+    # GitHub's hash of the file at that commit, to recognise it on the head.
+    blob_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # same | changed | moved | not_present on the head the repository's state
+    # names; NULL = not compared.
+    head_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 BODY_STORED = "stored"
@@ -1183,6 +1273,10 @@ class RepositoryStorageUsage(Base):
             "manifests_rows >= 0 AND manifest_dependency_rows >= 0",
             name="ck_repository_storage_usage_manifests",
         ),
+        CheckConstraint(
+            "code_signals_rows >= 0",
+            name="ck_repository_storage_usage_code_signals",
+        ),
     )
 
     repository_id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1210,6 +1304,10 @@ class RepositoryStorageUsage(Base):
     )
     manifest_dependency_rows: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0, server_default=text("0")
+    )
+    # Server default only: while signals are off no statement names it.
+    code_signals_rows: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=text("0"), deferred=True
     )
     # octet_length of stored variable text (commit messages, file paths, PR
     # titles, bodies and branch names), kept equal to what is stored.
