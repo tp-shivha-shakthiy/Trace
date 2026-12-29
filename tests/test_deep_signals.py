@@ -910,7 +910,10 @@ async def test_without_time_to_scan_the_slice_ends_before_the_next_fetch(
     ]
     assert sum(fake.detail_requests().values()) == 1
     rows = await signals(session_factory, owner)
-    assert [r.status for r in rows.values()] == ["extracted", "budget_skipped"]
+    assert {path: row.status for path, row in rows.items()} == {
+        "a.py": "extracted",
+        "a2.py": "budget_skipped",
+    }
 
     clock["now"] = 0.0
     await _run(fake, session_factory, job, **run)
