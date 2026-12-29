@@ -25,10 +25,12 @@ from app.schemas import (
     DeveloperProfileResponse,
     MeResponse,
     MlAssessmentResponse,
+    MlCodeAssessmentResponse,
 )
 from app.services import profiles
 from app.services.backend_assessment import build_backend_assessment
 from app.services.ml_assessment import build_ml_assessment
+from app.services.ml_code_assessment import build_ml_code_assessment
 from app.services.sync_coverage import IngestionLimits
 
 router = APIRouter(tags=["me"])
@@ -87,13 +89,13 @@ async def my_backend_assessment(
 
 @router.get(
     "/me/assessments/ml",
-    response_model=MlAssessmentResponse,
+    response_model=MlCodeAssessmentResponse | MlAssessmentResponse,
 )
 async def my_ml_assessment(
     request: Request,
     current: Developer = Depends(get_current_developer),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> MlAssessmentResponse:
     """Return stored metadata that suggests Applied ML work (experimental).
 
     File names, manifests and commit messages are compared; code is never read,
@@ -102,9 +104,17 @@ async def my_ml_assessment(
 
     Owner only, like the backend assessment. Commit messages are used to decide
     what counts; only the matched terms are returned, never the message.
+
+    With ``CODE_SIGNALS_ENABLED``, what the code scanner stored is evidence too,
+    and the response has the additional fields.
     """
-    return await build_ml_assessment(
-        db,
-        current,
-        history_days=request.app.state.settings.deep_history_days,
+    settings = request.app.state.settings
+    if settings.code_signals_enabled:
+        return MlCodeAssessmentResponse.model_validate(
+            await build_ml_code_assessment(
+                db, current, history_days=settings.deep_history_days
+            )
+        )
+    return MlAssessmentResponse.model_validate(
+        await build_ml_assessment(db, current, history_days=settings.deep_history_days)
     )
