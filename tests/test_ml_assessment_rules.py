@@ -452,10 +452,14 @@ def test_only_the_owner_route_uses_the_experimental_assessment():
     users = {
         path.relative_to(app_dir).as_posix()
         for path in app_dir.rglob("*.py")
-        if re.search(r"ml_assessment|MlAssessment", path.read_text(encoding="utf-8"))
+        if re.search(
+            r"ml_(code_)?assessment|Ml(Code)?Assessment",
+            path.read_text(encoding="utf-8"),
+        )
     }
     assert users == {
         "api/routes_me.py",
         "schemas.py",
         "services/ml_assessment.py",
+        "services/ml_code_assessment.py",
     }

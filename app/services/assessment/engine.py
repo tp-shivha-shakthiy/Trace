@@ -174,6 +174,11 @@ class Domain:
     # Of an authored pull request, by the categories of its linked commits.
     pull_explanation: Callable[[list[str]], str]
     review_explanation: Callable[[ReviewRec], str]
+    # For a domain that knows more about a changed file than its path: the
+    # file's class, used instead of ``classify_path`` to collect candidates.
+    classify_file: Callable[[FileRec], PathClass] | None = None
+    # The path a credited file counts under in ownership (its own by default).
+    counted_path: Callable[[FileRec], str] | None = None
 
 
 # ------------------------------------------------------------------ assess
@@ -344,7 +349,11 @@ class _Run:
             c = self.commits.get((f.repository_id, f.sha))
             if c is None:
                 continue
-            pclass = self.domain.classify_path(f.path)
+            pclass = (
+                self.domain.classify_file(f)
+                if self.domain.classify_file is not None
+                else self.domain.classify_path(f.path)
+            )
             touched_manifests = manifest_paths.get((f.repository_id, f.path), []) + (
                 manifest_paths.get((f.repository_id, f.previous_path), [])
                 if f.previous_path
@@ -744,7 +753,11 @@ class _Run:
                 # Counted in the repository it is shared with (a fork's copy).
                 work.shared.add(f.sha)
                 continue
-            work.paths[category].add(f.path)
+            work.paths[category].add(
+                self.domain.counted_path(f)
+                if self.domain.counted_path is not None
+                else f.path
+            )
             work.commits.add(f.sha)
         rows: list[dict[str, Any]] = []
         for rid in sorted(by_repo, key=self.repo_name):

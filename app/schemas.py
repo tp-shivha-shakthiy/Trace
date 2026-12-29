@@ -190,6 +190,7 @@ class DeveloperListItemResponse(BaseModel):
     last_synced_at: datetime | None
     is_demo: bool = False
 
+
 # --- M2.1 Backend/API Engineering evidence assessment ------------------------
 # GET /api/v1/me/assessments/backend (owner only). Evidence items carry stable
 # ids that signals and technologies reference, so a client (e.g. an Evidence
@@ -376,3 +377,59 @@ class MlAssessmentResponse(BackendAssessmentResponse):
     """
 
     experimental: Literal[True] = True
+
+
+class MlFileStateResponse(BaseModel):
+    """What a file looked like when its repository was last compared, not now."""
+
+    # same | changed | moved | not_present | renamed_by_you | unknown
+    state: str
+    as_of_sha: str | None
+    checked_at: datetime | None
+
+
+class MlCodeEvidenceResponse(AssessmentEvidenceResponse):
+    # Why a file change counts; empty for other evidence.
+    basis: list[Literal["metadata", "code"]]
+    # Only with the basis ``code``.
+    file_state: MlFileStateResponse | None
+    partly_scanned: bool | None
+
+
+class MlLearningEvidenceResponse(BaseModel):
+    """Code in learning material: never rated and in no count."""
+
+    id: str
+    repository: str
+    path: str
+    categories: list[str]
+    detail: str
+    authored_commits: int
+    last_sha: str
+    last_changed_at: datetime
+    url: str | None
+
+
+class MlCodeScanResponse(BaseModel):
+    """How many of the developer's Python changes in one repository were scanned."""
+
+    repository: str
+    python_changes: int
+    # extracted | no_patch | incomplete_patch | oversized | budget_skipped |
+    # failed | outdated_version | not_scanned
+    changes_by_status: dict[str, int]
+    compared_with_sha: str | None
+    compared_at: datetime | None
+
+
+class MlCodeAssessmentResponse(MlAssessmentResponse):
+    """The ML assessment while ``CODE_SIGNALS_ENABLED`` is true.
+
+    Adds what the code scanner found. That gives ``limited`` at most; higher
+    strengths come from metadata only.
+    """
+
+    evidence: list[MlCodeEvidenceResponse]
+    learning_evidence: list[MlLearningEvidenceResponse]
+    learning_evidence_total: int
+    code_scan: list[MlCodeScanResponse]

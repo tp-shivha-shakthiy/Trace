@@ -2,9 +2,10 @@
 
 `app/services/deep/code_signals.py` turns the added lines of one Python patch into
 codes from a fixed list. Deep sync stores them in `commit_file_signals` when
-`CODE_SIGNALS_ENABLED=true` (`app/services/deep/signal_store.py`). **It is off by
-default, and no assessment or endpoint reads them yet.** Off, nothing is scanned,
-read or written.
+`CODE_SIGNALS_ENABLED=true` (`app/services/deep/signal_store.py`), and the experimental
+ML endpoint then uses them (`app/services/ml_code_assessment.py`). **It is off by
+default.** Off, nothing is scanned, read or written, and the endpoint answers as in
+[M2.9](m2_9_ml_assessment.md).
 
 ## Limits
 
@@ -80,6 +81,58 @@ equals `manifests_head_sha`. Show it as "as of commit X, checked on Y", never as
 current. The states and both hashes are saved in one transaction. A new pass clears
 the check first, so an interrupted one leaves "unknown". Manifest rows themselves are
 still saved one at a time.
+
+## In the ML endpoint
+
+`GET /api/v1/me/assessments/ml`, only while the flag is on: rules `m2.10-ml-1`, with one
+more query and some more response fields. The backend assessment never reads signals.
+
+**Ratings.** Metadata is rated by the M2.9 rules, unchanged. Code gives `limited`, however
+much there is. A category gets the higher of the two, so code can lift `insufficient` to
+`limited` and can lower nothing. A scan that finds nothing is no evidence of absence:
+metadata credit stays.
+
+**What code is credited**
+
+| Case | Result |
+|---|---|
+| Codes in several of your commits to one file | Joined. Only commits that added a code the rule uses are listed |
+| First commits, merges, other people's commits | Not used |
+| You renamed the file | Codes follow it; it counts once, under its newest name |
+| You removed or overwrote it | Not credited |
+| Someone else changed or removed it | Still credited: it is what you contributed |
+| No ML import in your scanned changes | Not credited. Calls that are clearly ML (`.backward()`) are listed as `ml_call_without_import`; common ones (`.predict()`) are not |
+| Repository or directory named as learning material | In `learning_evidence`; in no rating or count |
+| Codes of another extractor version | Not used; counted as `outdated_version` |
+
+**Counts.** `distinct_files` counts files with identical newest contents once, also across
+repositories. Evidence and ownership still list every copy, so authorship and each
+repository's history stay visible.
+
+**Missing scans.** `code_scan` counts, per repository, how each of your Python changes was
+scanned, and `partly_scanned` marks files with a gap. Neither affects a rating.
+
+**The file today.** `file_state` is as of `as_of_sha`, checked at `checked_at`, and
+`unknown` unless that comparison still holds. After your own rename it is
+`renamed_by_you`: the comparison only looked for the old name.
+
+### Evaluation
+
+The rules are those of the feasibility study, frozen before its 70 authors were scored.
+They have not been changed since. Python files, first commits excluded, 339 decisions:
+
+| | Correct | False positives | Missed | Precision | Recall |
+|---|---|---|---|---|---|
+| Frozen result (B), and these rules | 64 | 3 | 30 | 96% | 68% |
+| With an import required | 64 | 3 | 30 | 96% | 68% |
+| And learning material left out: **code evidence** | 58 | 3 | 36 | 95% | 62% |
+| Metadata evidence (M2.9 rules) | 15 | 0 | 79 | 100% | 16% |
+| **Both, as the endpoint answers** | 58 | 3 | 36 | 95% | 62% |
+
+This is a regression check on known data, not new evidence of accuracy. One person
+labelled it, whole histories were used, and only 2 of the 94 contributions belong to
+people who do not own the repository; both were missed. Commits synced before activation
+have no signals, so expect much less at first.
 
 ### Rollback, and a deploy that fails after migration `0009`
 
