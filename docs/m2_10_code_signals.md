@@ -82,6 +82,97 @@ current. The states and both hashes are saved in one transaction. A new pass cle
 the check first, so an interrupted one leaves "unknown". Manifest rows themselves are
 still saved one at a time.
 
+### Scan summary
+
+While the flag is on, every deep-sync slice ends with one line on standard error
+(`app/services/deep/scan_summary.py`). Off, there is no line, counter or handler. The
+line only observes: nothing about scanning, budgets, storage or the job depends on it.
+
+```text
+INFO: code_signals_scan {"v":1,"result":"normal","outcome":"completed","scan_stop":"none","stopped_here":false,"commits":{"eligible":40,"scanned":37,"unreadable":2,"skipped":1,"unfinished":0},"files":{"eligible":112,"attempted":108,"scanned":101,"unreadable":7,"failed":0,"skipped":4,"unfinished":0},"skipped_by":{"commit_size":0,"commit_time":0,"job_stopped":0,"slice_time":4},"scan_ms":212.4,"avg_commit_ms":5.7,"slowest_file_ms":9.1,"errors":{"scan":0,"budget":0,"save":0,"compare":0}}
+```
+
+The numbers above are made up. The line has counts, times and fixed words only: no
+source, path, repository, account, token, commit or job ID, and no error text.
+
+| Field | Meaning |
+|---|---|
+| `outcome` | How the slice ended: `completed`, `sliced` (goes on in another), `paused` (rate limit), `interrupted` (shutdown or job timeout), `error` |
+| `scan_stop` | Why the job no longer scans: `none`, `budget_exhausted`, `slow_file`, `unfinished` (a scan was cut off or failed) |
+| `stopped_here` | Whether that happened in this slice, not an earlier one or a replaced job |
+| `commits` | Commits with an eligible Python file: `scanned` if at least one file was `extracted`, `unreadable` if files were given to the scanner but none was `extracted` (also if they failed), `skipped` if none was given, `unfinished` if cut off |
+| `files.eligible` | Python files, without tests and vendored code; a path listed twice counts once |
+| `files.attempted` | Given to the scanner |
+| `files.scanned` | `extracted` |
+| `files.unreadable` | `no_patch`, `incomplete_patch` or `oversized` |
+| `files.failed` | `failed` |
+| `files.skipped` | Left out on purpose, for the reason in `skipped_by` |
+| `files.unfinished` | Without a result, because the scan was cut off or failed |
+| `errors` | Failures around the scan: the scan of a commit, correcting the charge, saving, comparing |
+
+In each line, for files `eligible = scanned + unreadable + failed + skipped + unfinished`,
+and for commits `eligible = scanned + unreadable + skipped + unfinished`. Skipped
+and unfinished files are both stored as `budget_skipped`, if their commit is stored. The
+line counts scanning, not storing: a commit scanned but not stored is scanned, and
+counted, again. If listing a commit's files fails, only `errors.scan` shows it.
+
+| `result` | When (first that applies) | Level |
+|---|---|---|
+| `failure` | `outcome` is `error`, or any of `errors` is not 0 | `ERROR` |
+| `limit_breach` | A file over 1 second, or `avg_commit_ms` over 250 | `WARNING` |
+| `interrupted` | `outcome` is `interrupted` | `WARNING` if it cut off a scan, else `INFO` |
+| `budget_exhausted` | The job's 30 seconds are used up: a normal end | `INFO` |
+| `normal` | Anything else | `INFO` |
+
+A few failed files are not a `failure`: look at `files.failed`.
+
+**How the limits are measured.** All times are elapsed time on the scanning thread, not
+CPU time. On a busy or throttled server they include waiting, so they are at least the
+CPU time used, and a breach can mean a slow server rather than a costly file.
+
+| Limit | In the line | Measured |
+|---|---|---|
+| File over 1 second | `slowest_file_ms`; `scan_stop` is `slow_file` | After the file: it is not interrupted. Scanning stops for the job |
+| Commits average over 250 ms | `avg_commit_ms` | Per slice, as below. Nothing stops by itself |
+| Job at 30 seconds | `scan_stop` is `budget_exhausted` | Across slices. `scan_ms` is this slice's only |
+| `/livez` and health checks | Not in the line | Outside the process, as in the activation gate below |
+
+`avg_commit_ms` is the scanning time of all completed commits divided by
+`commits.scanned`. It is made to detect a breach and is **not the average time of a
+successful scan**: commits that extracted nothing add their time but are not divided by,
+so they can only raise it. It is `null` without a scanned commit; `scan_ms`,
+`slowest_file_ms` and `files` still show the work. An average over few commits says little
+about the next ones, but counts as a breach.
+
+What it leaves out:
+
+- **Unfinished commits** are not in it. The time of their finished files is in `scan_ms`
+  and `slowest_file_ms`. A file still being scanned when the slice is cut off is in no
+  time at all, so a very slow file that makes the job time out shows as `interrupted`,
+  not `limit_breach`. After a job timeout, treat `files.unfinished` as a possible breach.
+- **Partly scanned commits** count as whole ones. A commit cut short by the slice's time
+  can lower the average, at most once per slice; `skipped_by.slice_time` shows it.
+
+**What to do.** Search the logs for `code_signals_scan`.
+
+| Seen | Do |
+|---|---|
+| `limit_breach` | Turn the flag off, keep the line, and repeat the container benchmark before trying again |
+| `failure` | Turn the flag off if it repeats. Warnings starting with `code signals:` name the stage and the type of error |
+| `interrupted` at `WARNING` | Expected on a deploy or restart during a scan. Otherwise look for a job timeout |
+| `budget_exhausted` | Nothing. The files left out stay `budget_skipped` |
+| No line | See below. It never means success |
+
+**When there is no line.** A killed process (out of memory, forced restart) cannot write
+one; the recovery sweep's warning `job … marked failed` and the job's status remain. A
+slice that fails before scanning is set up has none either. If writing the summary
+itself fails, `code signals: summary failed` is logged and the sync goes on.
+
+**Turning it off.** Unset `CODE_SIGNALS_ENABLED` in Render and let it redeploy. The restart
+interrupts a slice in progress; its job is queued again and goes on without scanning.
+Stored signals stay but are no longer read, and the endpoint answers as in M2.9. Do not
+downgrade the database.
+
 ## In the ML endpoint
 
 `GET /api/v1/me/assessments/ml`, only while the flag is on: rules `m2.10-ml-1`, with one
@@ -202,7 +293,8 @@ Before activation:
    interrupt a file that is already being scanned.
 4. Record `/livez` latency with the flag off, then during one approved sync. Turn the
    flag off if any file takes over 1 second, commits average over 250 ms, the 95th
-   percentile of `/livez` doubles, or any health check fails.
+   percentile of `/livez` doubles, or any health check fails. The
+   [scan summary](#scan-summary) reports the first two.
 
 If the container benchmark misses these limits, do not activate. Lower the limits
 first; a separate process would be a new decision.

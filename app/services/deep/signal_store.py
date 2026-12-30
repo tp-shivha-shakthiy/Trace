@@ -62,6 +62,13 @@ from app.services.deep.code_signals import (
     eligible,
     extract_file,
 )
+from app.services.deep.scan_summary import (
+    SKIP_COMMIT_SIZE,
+    SKIP_COMMIT_TIME,
+    SKIP_JOB_STOPPED,
+    SKIP_SLICE_TIME,
+    ScanCounts,
+)
 
 logger = logging.getLogger("trace.deep.signals")
 
@@ -148,8 +155,11 @@ async def _isolated(
     what: str,
     repository_id: int,
     work: Callable[[], Awaitable[None]],
-) -> None:
-    """Run ``work`` in a savepoint; its failure undoes only itself."""
+) -> bool:
+    """Run ``work`` in a savepoint; its failure undoes only itself.
+
+    Returns whether it succeeded.
+    """
     # What the caller has pending is not ours: let it fail as it would have.
     await session.flush()
     try:
@@ -157,6 +167,8 @@ async def _isolated(
             await work()
     except Exception as exc:  # noqa: BLE001 - ingestion goes on without it
         _log_failure(what, repository_id, exc)
+        return False
+    return True
 
 
 def _log_failure(what: str, repository_id: int, exc: Exception) -> None:
@@ -190,6 +202,8 @@ class SignalStore:
         self._reserve_seconds = reserve
         self._sleep = sleep
         self._stopped = False
+        # For the slice's log line only: nothing here is decided by it.
+        self.counts = ScanCounts()
 
     # ------------------------------------------------------------------ scan
 
@@ -209,19 +223,33 @@ class SignalStore:
         except Exception as exc:  # noqa: BLE001 - the commit is stored without
             # How long it ran is not known, so the charge is not corrected.
             _log_failure("scan", repository_id, exc)
+            self.counts.failed("scan")
+            if scan.reserved_ms:
+                self.counts.stopped(STOP_UNFINISHED, here=True)
+            self.counts.charging = False
             return scan
+        if scan.reserved_ms and scan.used_ms >= scan.reserved_ms:
+            self.counts.stopped(STOP_JOB_BUDGET, here=True)
         try:
             await self._settle(scan)
         except Exception as exc:  # noqa: BLE001 - what was reserved stays charged
             _log_failure("budget", repository_id, exc)
+            self.counts.failed("budget")
+            self.counts.stopped(STOP_UNFINISHED, here=True)
+        self.counts.charging = False
         return scan
 
     async def _scan(self, scan: CommitScan, files: dict[str, tuple]) -> None:
         if not files:
             return
+        with self.counts.commit(len(files)):
+            await self._scan_files(scan, files)
+
+    async def _scan_files(self, scan: CommitScan, files: dict[str, tuple]) -> None:
         skipped = FileSignals(STATUS_BUDGET)
         scan.files = {path: (skipped, sha) for path, (_, _, sha) in files.items()}
         if not self._stopped:
+            self.counts.charging = True
             scan.reserved_ms = await self._reserve()
         budget = CommitBudget()
         allowed = min(scan.reserved_ms, COMMIT_BUDGET_MS)
@@ -233,12 +261,16 @@ class SignalStore:
                 or used * 1000 >= allowed
                 or self._time_left() < self._reserve_seconds
             ):
+                self.counts.skip_rest(self._why_left(scan, used, allowed))
                 break
             if not budget.admits(patch):
+                self.counts.skip(SKIP_COMMIT_SIZE)
                 continue
+            self.counts.attempt()
             found, seconds = await loop.run_in_executor(
                 _scanner, timed_extract, patch, additions
             )
+            self.counts.returned(found.status, seconds)
             used += seconds
             scan.used_ms = math.ceil(used * 1000)
             scan.files[path] = (found, sha)
@@ -247,7 +279,17 @@ class SignalStore:
             if seconds > SLOW_FILE_SECONDS:
                 self._stopped = True
                 scan.stopped = STOP_SLOW_FILE
+                self.counts.stopped(STOP_SLOW_FILE, here=True)
             await self._sleep(max(min(seconds, self._time_left()), 0.0))
+
+    def _why_left(self, scan: CommitScan, used: float, allowed: int) -> str:
+        """Which of the conditions that ended a commit's scan it was."""
+        if self._stopped:
+            return SKIP_JOB_STOPPED
+        if used * 1000 >= allowed:
+            job_is_out = used * 1000 >= scan.reserved_ms
+            return SKIP_JOB_STOPPED if job_is_out else SKIP_COMMIT_TIME
+        return SKIP_SLICE_TIME
 
     # ---------------------------------------------------------------- budget
 
@@ -275,6 +317,8 @@ class SignalStore:
                 )
             )
         self._stopped = stopped is not None
+        if stopped is not None:
+            self.counts.stopped(stopped, here=False)
         return granted
 
     async def _inherited(self, session: AsyncSession) -> tuple[int, str | None]:
@@ -392,7 +436,8 @@ class SignalStore:
                 .execution_options(synchronize_session=False)
             )
 
-        await _isolated(session, "save", repository_id, work)
+        if not await _isolated(session, "save", repository_id, work):
+            self.counts.failed("save")
 
     # --------------------------------------------------------------- compare
 
@@ -426,7 +471,8 @@ class SignalStore:
                 )
             )
 
-        await _isolated(session, "check", repository_id, work)
+        if not await _isolated(session, "check", repository_id, work):
+            self.counts.failed("compare")
 
     async def compare(
         self,
@@ -486,7 +532,8 @@ class SignalStore:
                 )
             )
 
-        await _isolated(session, "comparison", repository_id, work)
+        if not await _isolated(session, "comparison", repository_id, work):
+            self.counts.failed("compare")
 
 
 def _head_state(

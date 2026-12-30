@@ -45,6 +45,7 @@ from app.schema_version import (
     SchemaVersion,
     read_schema_version,
 )
+from app.services.deep.scan_summary import install_output, remove_output
 from app.services.demo import seed_demo_profile
 from app.services.domains import DomainInference
 from app.services.ingestion import IngestionService
@@ -166,6 +167,8 @@ def create_app(
                 name="prepare-database",
             )
         _app.state.prepare_task = prepare_task
+        if settings.code_signals_enabled:
+            install_output()
         await worker.start()
         try:
             yield
@@ -174,6 +177,9 @@ def create_app(
                 prepare_task.cancel()
                 await asyncio.gather(prepare_task, return_exceptions=True)
             await worker.stop()
+            # After the workers: a slice they cut off still logs its summary.
+            if settings.code_signals_enabled:
+                remove_output()
             await _app.state.oauth_client.aclose()
             if owns_engine:
                 await engine.dispose()
