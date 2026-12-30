@@ -16,6 +16,7 @@ repository's resolved range.
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from app.services.deep.github_api import (
     DeepUnavailable,
 )
 from app.services.deep.rate_budget import BudgetRegistry, RatePause
+from app.services.deep.scan_summary import log_summary, unfinished_outcome
 from app.services.deep.selection import apply_selection, build_inventory
 from app.services.deep.signal_store import SignalStore, slice_reserve
 from app.services.ingestion import IngestionService
@@ -167,6 +169,7 @@ class DeepSyncService:
                 else None
             ),
         )
+        ended: str | None = None  # unless the slice fails or is cancelled
         try:
             await api.prime()
             if job.repos_selected is None:
@@ -201,12 +204,20 @@ class DeepSyncService:
                 await RepositoryCommitIngestor(run, target).ingest()
         except RatePause as pause:
             logger.info("deep job %s paused: %s", job_id, pause.reason)
+            ended = OUTCOME_PAUSED
             return DeepOutcome(OUTCOME_PAUSED, pause=pause)
         except SliceEnd:
+            ended = OUTCOME_SLICED
             return DeepOutcome(OUTCOME_SLICED)
-        return DeepOutcome(
-            OUTCOME_COMPLETED, incomplete=await self._incomplete(job_id, owner.id)
-        )
+        else:
+            incomplete = await self._incomplete(job_id, owner.id)
+            ended = OUTCOME_COMPLETED
+            return DeepOutcome(OUTCOME_COMPLETED, incomplete=incomplete)
+        finally:
+            if run.signals is not None:
+                log_summary(
+                    run.signals.counts, ended or unfinished_outcome(sys.exception())
+                )
 
     async def _selected(self, session: AsyncSession, owner_id: int):
         return await session.execute(
