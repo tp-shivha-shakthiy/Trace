@@ -822,8 +822,20 @@ async def test_the_worker_ends_jobs_as_before(
     owner = await _owner(session_factory)
     job = await _job(session_factory, owner)
     fake = fake_with([[entry("a.py")]])
-    timeout = 4 if ending == "timeout" else 100
-    worker = await _worker(session_factory, fake, owner, job, timeout)
+    worker = await _worker(session_factory, fake, owner, job, 100)
+    if ending == "timeout":
+        real_wait_for = asyncio.wait_for
+
+        async def wait_for(run, timeout):
+            """The job's 100 s run out once it scans, however slow its setup."""
+            if timeout != 100:
+                return await real_wait_for(run, timeout)
+            task = asyncio.ensure_future(run)
+            while not started.is_set() and not task.done():
+                await asyncio.sleep(0.01)
+            return await real_wait_for(task, 0.01)
+
+        monkeypatch.setattr(asyncio, "wait_for", wait_for)
     try:
         if ending == "shutdown":
             await worker.start()
@@ -841,7 +853,7 @@ async def test_the_worker_ends_jobs_as_before(
     level, event = lines.one()
     assert (level, event["outcome"], await _status(session_factory, job)) == {
         "success": ("INFO", "completed", ("succeeded", None)),
-        "timeout": ("WARNING", "interrupted", ("failed", "timed out after 4s")),
+        "timeout": ("WARNING", "interrupted", ("failed", "timed out after 100s")),
         "shutdown": ("WARNING", "interrupted", ("queued", None)),
     }[ending]
 
