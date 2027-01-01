@@ -262,13 +262,16 @@ build that does not know `0009`, and the release fails its health check.
 
 ## Activation gate: time and the interpreter lock
 
-**Open risk. Resolve it before `CODE_SIGNALS_ENABLED` is turned on in production.**
+**Open. Nothing in this section authorizes turning `CODE_SIGNALS_ENABLED` on in
+production.** That needs its own approval, after every blocker below is closed.
 
 The scanner is pure Python and holds the interpreter lock (GIL) while it runs. A
 worker thread lets the server take turns with it, but does not free the server from
 it: both share one interpreter.
 
-Measured on a development computer (Ryzen AI 7 350, Python 3.13), with the costliest
+### Measured: the scanner alone
+
+On a development computer (Ryzen AI 7 350, Python 3.13), with the costliest
 input found by a search over 65,640 repeated texts:
 
 | | Result |
@@ -283,18 +286,154 @@ input found by a search over 65,640 repeated texts:
 These are not production figures. A server with less CPU will be slower, and the
 search does not prove that no costlier input exists.
 
-Before activation:
+### Measured: whole syncs in a small container
+
+On 2027-01-01 and 02, on the same computer: the application of `684b00b`, PostgreSQL and
+a simulated GitHub in containers, the application held to 512 MB. 95 syncs of 80 commits
+each, at least 945 `/livez` requests per sync, three rounds (four for the largest commits
+at 0.05 CPU). "Largest" is 80 of the 400 largest of 3,875 real commits; "worst case" is
+made up of the costliest known texts. The smaller file limits were set for the benchmark
+only. The image was three weeks old, so its libraries may differ from production's.
+
+These are local results. They say nothing certain about production: Render's processor
+may be slower, and the database, the network and GitHub were all simulated or nearby.
+
+`/livez` is the 95th percentile of all rounds, compared with the same sync with the flag
+off. The other columns give the range or the highest of the rounds. **Bold** misses a
+limit of the original gate: 1 second for a file, 250 ms for the commit average.
+
+| CPU | Commits | File limit | `/livez` p95, off → on | Commit average | Slowest file |
+|---|---|---|---|---|---|
+| 0.1 | Ordinary | 64 KB | 282 → 288 ms | 12–18 ms | 197 ms |
+| 0.1 | Largest | 64 KB | 310 → 305 ms | 124–137 ms | 380 ms |
+| 0.1 | Worst case | 64 KB | 284 → 308 ms | **3,204–3,899 ms** | **3,899 ms** |
+| 0.1 | Worst case | 32 KB | 284 → 288 ms | **1,494–1,703 ms** | **1,702 ms** |
+| 0.1 | Worst case | 16 KB | 284 → 290 ms | **1,111–1,176 ms** | **1,293 ms** |
+| 0.1 | Worst case | 8 KB | 284 → 308 ms | **326–348 ms** | 598 ms |
+| 0.05 | Ordinary | 64 KB | 471 → 450 ms | 38–47 ms | 500 ms |
+| 0.05 | Largest | 64 KB | 580 → 519 ms | **232–305 ms** | 702 ms |
+| 0.05 | Largest | 32 KB | 580 → 516 ms | **206–297 ms** | 599 ms |
+| 0.05 | Largest | 16 KB | 580 → 540 ms | 179–203 ms | 702 ms |
+| 0.05 | Largest | 8 KB | 580 → 517 ms | 99–121 ms | 602 ms |
+| 0.05 | Worst case | 64 KB | 479 → 543 ms | **7,101–8,002 ms** | **8,002 ms** |
+| 0.05 | Worst case | 32 KB | 479 → 461 ms | **3,197–3,705 ms** | **3,705 ms** |
+| 0.05 | Worst case | 16 KB | 479 → 436 ms | **1,399–1,698 ms** | **1,502 ms** |
+| 0.05 | Worst case | 8 KB | 479 → 491 ms | **901–1,051 ms** | **1,302 ms** |
+
+- **The original gate failed.** It held every input to the same limits, and worst-case
+  files miss them at every file limit tested.
+- **Unresolved at 0.05 CPU:** the largest real commits averaged over 250 ms in 3 of 4
+  syncs at 64 KB, and in 2 of 4 at 32 KB.
+- **Safety stop:** each file over 1 second ended scanning for its job, and the sync went on
+  to complete. The file itself was not interrupted, for up to 8 seconds.
+- **Health checks:** none failed. At 0.1 CPU none took over 5 seconds; at 0.05 CPU 0.6% did
+  with the flag on and 0.7% with it off.
+- **Against an idle server:** its 95th percentile was 204 to 207 ms at 0.1 CPU and 118 to
+  148 ms at 0.05. At 0.05 CPU a sync more than triples that, with the flag on or off.
+- **Memory:** 97 MB at most.
+- **Sync time at 64 KB:** at 0.1 CPU about 4% longer for ordinary commits and 15% for the
+  largest; at 0.05 CPU about 36% and 47%.
+- **Not seen to the end:** five syncs of the largest commits at 0.05 CPU were still running
+  when the observation ended after 7 minutes. That group was run once more with a longer
+  one, and every sync in it completed.
+- **An earlier trial failed too.** It scanned almost without a pause, without a sync, and
+  compared with an idle server: at 0.1 CPU the 95th percentile of `/livez` rose from 31 to
+  92 ms for ordinary files and to 234 ms for the worst case.
+
+**Why the file limit stays at 64 KB.** A lower one does not make the worst case pass, and
+leaves out real evidence. Of 14,878 real Python files:
+
+| File limit | Left out for their size | Of these, with ML signals |
+|---|---|---|
+| 64 KB | 1 (0.01%) | 0 |
+| 32 KB | 65 (0.4%) | 45 |
+| 16 KB | 344 (2.3%) | 213 |
+| 8 KB | 1,095 (7.4%) | 562 |
+
+### Proposed acceptance criteria
+
+These replace the single list of limits in the original gate. They are criteria, not
+results, and meeting them in a local benchmark does not show that production meets them.
+
+**1. Normal workload performance.** Real commits, ordinary and largest, at the CPU
+allocation confirmed for production:
+
+- no file takes over 1 second
+- commits average at most 250 ms in every sync
+- the 95th percentile of `/livez` stays under twice that of the same sync with the flag off
+- no health check fails
+
+The same benchmark is run at 0.05 CPU as a safety margin. A failure there is reported with
+the request for activation, never left out.
+
+**If the confirmed allocation misses any of these, activation stays blocked.** That
+includes an allocation of 0.05 CPU, where they are missed today. A miss cannot be accepted
+as a thin margin when activation is requested: an exception needs a revision of this gate,
+reviewed on its own and explicitly approved.
+
+**2. Worst-case containment.** Made-up worst-case inputs may exceed the file and commit
+times, if the damage is contained. This is not a performance pass: the limits are still
+missed, and are reported as missed. Contained means:
+
+- the first file over 1 second ends scanning for its job
+- the sync completes, and the scan summary reports the breach
+- `/livez` and health checks meet the limits of category 1
+- memory stays within the plan's limit, without a restart
+
+This exception is for the benchmark only. In production, a file over 1 second or a commit
+average over 250 ms still means turning the flag off, whatever caused it.
+
+| Local result at 64 KB | 0.1 CPU | 0.05 CPU |
+|---|---|---|
+| Normal workload performance | Met | **Not met:** commit average of the largest commits |
+| Worst-case containment | Contained; file and commit limits missed | Contained; file and commit limits missed |
+
+Which column applies to production is not known until its CPU allocation is confirmed.
+
+### Before activation
 
 1. Run extraction in a worker thread, never on the event loop. (Done.)
-2. Confirm the CPU and memory limits of the production plan, and repeat this
-   benchmark in a container held to them, with `/livez` requests during it.
-3. Stop extracting for the rest of a job after one file takes over 1 second or the
+2. Repeat the benchmark in a container with the CPU and memory of the production plan, with
+   `/livez` requests during it. (Done for 0.1 and 0.05 CPU with 512 MB, both assumed.)
+3. **Confirm the actual CPU and memory allocation of the Render service.** (Open.) Without
+   it, activation cannot be approved. If it is not 0.1 CPU, category 1 has to be met at
+   the confirmed value.
+4. Stop extracting for the rest of a job after one file takes over 1 second or the
    job has spent 30 seconds. (Done.) The check runs between files, so it cannot
    interrupt a file that is already being scanned.
-4. Record `/livez` latency with the flag off, then during one approved sync. Turn the
-   flag off if any file takes over 1 second, commits average over 250 ms, the 95th
-   percentile of `/livez` doubles, or any health check fails. The
-   [scan summary](#scan-summary) reports the first two.
+5. Record the production `/livez` baseline, as below, then `/livez` during one approved sync
+   with the flag on. (Open.) Turn the flag off if any file takes over 1 second, commits
+   average over 250 ms, the 95th percentile of `/livez` doubles, or any health check
+   fails. The [scan summary](#scan-summary) reports the first two.
 
-If the container benchmark misses these limits, do not activate. Lower the limits
-first; a separate process would be a new decision.
+If real commits miss the limits at the confirmed allocation, do not activate. Lower the
+limits first; a separate process would be a new decision.
+
+**The production `/livez` baseline** is a sync with the flag off, never an idle server: a
+sync slows `/livez` without any scanning, so an idle figure would blame the scanner for it.
+"Doubles" means twice the 95th percentile of that sync. Both syncs need:
+
+- at least 200 `/livez` samples each, all taken while the sync runs, from the same place
+  and at the same interval
+- the same account, build and instance type, with no other sync or deploy meanwhile
+- a comparable number of commits fetched, with Python files of a comparable amount
+
+Commits already stored are not fetched again, so a second sync soon after the first is not
+comparable. If the two differ too much, or either has too few samples, the comparison is
+not valid and the criterion is not met. Each of the two syncs needs its own approval.
+
+### Remaining blockers
+
+| Blocker | Blocks | Closed by |
+|---|---|---|
+| CPU and memory allocation of the Render service not confirmed | Activation | Confirming it, and meeting category 1 at that value |
+| Commit average missed at 0.05 CPU | Activation, if that is the confirmed allocation | Meeting category 1 there, or a separately approved revision of this gate |
+| No production `/livez` baseline | Activation, including the one approved sync with the flag on | A comparable sync with the flag off, with at least 200 samples |
+| Few new commits to scan, since stored ones are not | Activation: without a comparable pair of syncs the `/livez` criterion cannot be met | Enough new commits for both syncs, or an approved plan to scan older ones |
+| Nothing alerts on a breach | Unattended use | Someone watching the logs during the trial, and an alert before unattended use |
+| Accuracy for people who do not own the repository not shown | Raising the `limited` cap | The independent evaluation below |
+
+**Accuracy is a separate question.** Passing this gate says nothing about it. Code evidence
+stays at `limited`, and the endpoint stays experimental. The [evaluation](#evaluation) has
+only 2 contributions by people who do not own the repository, both missed. Raising the
+limit needs a new, independent evaluation with at least 20 such contributors.
